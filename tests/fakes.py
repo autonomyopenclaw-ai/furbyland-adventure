@@ -31,6 +31,9 @@ class FakeSession:
         self._mention_i = 0
         self.fail = {}
         self._next_id = 1000
+        self._poll_n = 0
+        self.polls = {}
+        self.deleted = []
 
     def get(self, url, **kwargs):
         self.calls.append(("GET", url, kwargs))
@@ -56,6 +59,21 @@ class FakeSession:
                 page = self.search_pages[self._search_i]
                 self._search_i += 1
             return FakeResponse(200, page)
+        if "/2/tweets/" in url and "search/recent" not in url:
+            tweet_id = url.rstrip("/").split("/")[-1]
+            poll = self.polls.get(tweet_id)
+            if not poll:
+                return FakeResponse(404, {"title": "Not Found", "detail": "no poll", "status": 404})
+            return FakeResponse(
+                200,
+                {
+                    "data": {
+                        "id": tweet_id,
+                        "attachments": {"poll_ids": [poll["id"]]},
+                    },
+                    "includes": {"polls": [poll]},
+                },
+            )
         return FakeResponse(404, {"title": "Not Found", "detail": url, "status": 404})
 
     def post(self, url, **kwargs):
@@ -63,8 +81,34 @@ class FakeSession:
         if "post" in self.fail:
             return self.fail["post"]
         self._next_id += 1
-        text = (kwargs.get("json") or {}).get("text", "")
-        return FakeResponse(200, {"data": {"id": str(self._next_id), "text": text}})
+        body = kwargs.get("json") or {}
+        text = body.get("text", "")
+        tweet_id = str(self._next_id)
+        data = {"id": tweet_id, "text": text}
+        poll = body.get("poll")
+        if isinstance(poll, dict):
+            self._poll_n += 1
+            poll_id = f"poll{self._poll_n}"
+            self.polls[tweet_id] = {
+                "id": poll_id,
+                "voting_status": "open",
+                "end_datetime": "2026-12-06T18:00:00.000Z",
+                "options": [
+                    {"position": index + 1, "label": label, "votes": 0}
+                    for index, label in enumerate(poll.get("options") or [])
+                ],
+            }
+            data["attachments"] = {"poll_ids": [poll_id]}
+        return FakeResponse(200, {"data": data})
+
+    def delete(self, url, **kwargs):
+        self.calls.append(("DELETE", url, kwargs))
+        tweet_id = url.rstrip("/").split("/")[-1]
+        if "delete" in self.fail:
+            return self.fail["delete"]
+        self.deleted.append(tweet_id)
+        self.polls.pop(tweet_id, None)
+        return FakeResponse(200, {"data": {"deleted": True}})
 
     def posted_texts(self):
         texts = []
@@ -85,6 +129,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
         access_token="token",
         access_token_secret="tokensecret",
         llm="none",
+        voting="replies",
     )
     values.update(overrides)
     return Settings(**values)

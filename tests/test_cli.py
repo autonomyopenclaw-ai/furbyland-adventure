@@ -16,6 +16,7 @@ def _creds(monkeypatch):
     monkeypatch.setenv("ADVENTURE_ACCESS_TOKEN", "token")
     monkeypatch.setenv("ADVENTURE_ACCESS_TOKEN_SECRET", "tokensecret")
     monkeypatch.setenv("ADVENTURE_USERNAME", "adventurer")
+    monkeypatch.setenv("ADVENTURE_VOTING", "replies")
 
 
 def test_start_dry_run_prints_the_approved_opening_unchanged(capsys):
@@ -24,10 +25,15 @@ def test_start_dry_run_prints_the_approved_opening_unchanged(capsys):
     out = capsys.readouterr().out
     opening = extract_post_block_raw((ROOT / "premises" / "sample.md").read_text(encoding="utf-8"))
     assert opening in out
+    assert "Follow the glitter" in out
+    assert "Question the royal guards" in out
+    assert "Summon the Oracle Furby" in out
+    assert "A) Follow" not in out
     assert "What should happen next" not in out
 
 
-def test_start_dry_run_prints_the_premise_and_does_not_save(capsys, tmp_path):
+def test_start_dry_run_prints_the_premise_and_does_not_save(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv("ADVENTURE_VOTING", "replies")
     premise = tmp_path / "opening.md"
     premise.write_text(PREMISE, encoding="utf-8")
     code = main(["start", "--dry-run", "--premise", str(premise)])
