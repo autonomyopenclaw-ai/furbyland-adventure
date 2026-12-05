@@ -8,9 +8,13 @@ from furbyland_adventure.errors import ConfigError
 
 
 def test_username_defaults_to_the_queen():
-    assert load_settings().username == "QueenOfFurbies"
-    assert load_settings().search_fallback is False
-    assert load_settings().max_reads == 100
+    settings = load_settings()
+    assert settings.username == "QueenOfFurbies"
+    assert settings.search_fallback is False
+    assert settings.max_reads == 100
+    assert settings.voting == "poll"
+    assert settings.poll_minutes == 1440
+    assert settings.no_votes == "random"
 
 
 def test_username_at_sign_is_stripped(monkeypatch):

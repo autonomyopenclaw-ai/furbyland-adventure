@@ -14,6 +14,7 @@ from requests_oauthlib import OAuth1Session
 
 from furbyland_adventure.config import Settings
 from furbyland_adventure.errors import XApiError
+from furbyland_adventure.polls import PollChoice, PollSnapshot
 from furbyland_adventure.replies import Reply
 
 _MAX_PAGES = 10
@@ -82,24 +83,39 @@ class XClient:
             name=str(data.get("name") or data["username"]),
         )
 
-    def post_tweet(self, text: str, reply_to: str | None) -> str:
+    def post_tweet(
+        self,
+        text: str,
+        reply_to: str | None,
+        poll: dict | None = None,
+    ) -> tuple[str, str | None]:
         if len(text) > 280:
             raise XApiError("Refusing to post a chapter longer than 280 characters.")
         body: dict = {"text": text}
         if reply_to:
             body["reply"] = {"in_reply_to_tweet_id": reply_to}
+        if poll:
+            body["poll"] = {
+                "options": list(poll["options"]),
+                "duration_minutes": int(poll["duration_minutes"]),
+            }
         payload = self._request("POST", "/2/tweets", json=body, purpose="post a chapter")
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict) or not data.get("id"):
             raise XApiError("X accepted the post but did not return an id. Nothing was saved.")
-        return str(data["id"])
+        tweet_id = str(data["id"])
+        poll_id = _poll_id_from_tweet(data)
+        if poll and not poll_id:
+            poll_id = self.get_poll(tweet_id).id
+        return tweet_id, poll_id
 
     def post_thread(
         self,
         segments: list[str],
         reply_to: str | None,
         allowed_reply_ids: set[str] | None = None,
-    ) -> list[str]:
+        poll: dict | None = None,
+    ) -> tuple[list[str], str | None]:
         """Post a top-level update or a reply only to this account's own posts.
 
         Pay-per-use X allows a reply when the account is the author or is
@@ -117,9 +133,15 @@ class XClient:
             )
         ids: list[str] = []
         parent = reply_to
-        for segment in segments:
+        poll_id: str | None = None
+        last = len(segments) - 1
+        for index, segment in enumerate(segments):
             try:
-                post_id = self.post_tweet(segment, parent)
+                post_id, created_poll = self.post_tweet(
+                    segment,
+                    parent,
+                    poll if index == last else None,
+                )
             except XApiError as exc:
                 if not ids:
                     raise
@@ -128,9 +150,31 @@ class XClient:
                     f"(ids: {', '.join(ids)}). The state file was not updated."
                 ) from exc
             ids.append(post_id)
+            if created_poll:
+                poll_id = created_poll
             allowed.add(post_id)
             parent = post_id
-        return ids
+        return ids, poll_id
+
+    def get_poll(self, tweet_id: str) -> PollSnapshot:
+        payload = self._request(
+            "GET",
+            f"/2/tweets/{tweet_id}",
+            params={
+                "expansions": "attachments.poll_ids",
+                "poll.fields": "options,voting_status,end_datetime",
+            },
+            purpose="read the chapter poll",
+        )
+        return _parse_poll(payload, tweet_id)
+
+    def delete_tweet(self, tweet_id: str) -> None:
+        try:
+            self._request("DELETE", f"/2/tweets/{tweet_id}", purpose="delete a story post")
+        except XApiError as exc:
+            if exc.status_code == 404:
+                return
+            raise
 
     def read_story_replies(
         self,
@@ -238,6 +282,8 @@ class XClient:
                 response = self.session.get(url, **kwargs)  # type: ignore[attr-defined]
             elif method == "POST":
                 response = self.session.post(url, **kwargs)  # type: ignore[attr-defined]
+            elif method == "DELETE":
+                response = self.session.delete(url, **kwargs)  # type: ignore[attr-defined]
             else:
                 raise XApiError(f"Unsupported HTTP method {method}.")
         except requests.RequestException as exc:
@@ -443,6 +489,59 @@ def _body_snippet(response: object) -> str:
     if not isinstance(text, str):
         return ""
     return text[:200]
+
+
+def _poll_id_from_tweet(data: dict) -> str | None:
+    attachments = data.get("attachments") if isinstance(data.get("attachments"), dict) else {}
+    poll_ids = attachments.get("poll_ids") if isinstance(attachments, dict) else None
+    if isinstance(poll_ids, list) and poll_ids:
+        return str(poll_ids[0])
+    if data.get("poll_id"):
+        return str(data["poll_id"])
+    return None
+
+
+def _parse_poll(payload: dict, tweet_id: str) -> PollSnapshot:
+    polls = []
+    includes = payload.get("includes") if isinstance(payload.get("includes"), dict) else {}
+    if isinstance(includes, dict):
+        polls = [item for item in includes.get("polls") or [] if isinstance(item, dict)]
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    wanted = _poll_id_from_tweet(data) if isinstance(data, dict) else None
+    chosen = None
+    for poll in polls:
+        if wanted is None or str(poll.get("id")) == wanted:
+            chosen = poll
+            break
+    if chosen is None and polls:
+        chosen = polls[0]
+    if not isinstance(chosen, dict) or not chosen.get("id"):
+        raise XApiError(
+            f"Post {tweet_id} has no poll. The chapter needs a poll before advance can continue."
+        )
+    options: list[PollChoice] = []
+    for item in chosen.get("options") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            votes = int(item.get("votes") or 0)
+        except (TypeError, ValueError):
+            votes = 0
+        try:
+            position = int(item.get("position") or len(options) + 1)
+        except (TypeError, ValueError):
+            position = len(options) + 1
+        label = str(item.get("label") or "").strip()
+        if label:
+            options.append(PollChoice(position=position, label=label, votes=votes))
+    status = str(chosen.get("voting_status") or "open")
+    end = chosen.get("end_datetime")
+    return PollSnapshot(
+        id=str(chosen["id"]),
+        options=tuple(options),
+        voting_status=status,
+        end_datetime=str(end) if end else None,
+    )
 
 
 def _header(headers: object, name: str) -> str:

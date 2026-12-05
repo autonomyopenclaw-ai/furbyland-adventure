@@ -50,6 +50,9 @@ class Settings:
     random_seed: int | None = None
     max_reads: int = 100
     search_fallback: bool = False
+    voting: str = "poll"
+    poll_minutes: int = 1440
+    no_votes: str = "random"
 
     def missing_credentials(self) -> list[str]:
         values = {
@@ -119,6 +122,11 @@ def load_settings() -> Settings:
     max_reads = _int("ADVENTURE_MAX_READS", 100)
     if max_reads < 5 or max_reads > 1000:
         raise ConfigError("ADVENTURE_MAX_READS must be from 5 through 1000.")
+    voting = _choice("ADVENTURE_VOTING", "poll", {"poll", "replies"})
+    poll_minutes = _int("ADVENTURE_POLL_MINUTES", 1440)
+    if poll_minutes < 5 or poll_minutes > 10080:
+        raise ConfigError("ADVENTURE_POLL_MINUTES must be from 5 through 10080.")
+    no_votes = _choice("ADVENTURE_NO_VOTES", "random", {"random", "nudge"})
     selection = _choice("ADVENTURE_SELECTION", "most_liked", {"most_liked", "random"})
     no_replies = _choice("ADVENTURE_NO_REPLIES", "nudge", {"nudge", "skip"})
     llm = _choice("ADVENTURE_LLM", "auto", {"auto", "xai", "openai", "none"})
@@ -161,6 +169,9 @@ def load_settings() -> Settings:
         random_seed=seed,
         max_reads=max_reads,
         search_fallback=_bool("ADVENTURE_SEARCH_FALLBACK", False),
+        voting=voting,
+        poll_minutes=poll_minutes,
+        no_votes=no_votes,
     )
 
 

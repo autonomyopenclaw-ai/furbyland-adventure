@@ -111,7 +111,29 @@ If the authorize URL does not load, the older host still serves the same API. Se
 
 ## The opening
 
-[`premises/sample.md`](premises/sample.md) is the approved opening, between `<!-- post -->` and `<!-- /post -->`. `adventure start` posts that block unchanged, line breaks and crown included. Notes outside the block are not posted. They tell the writer that later chapters are the Queen speaking: regal, playful, under 280 characters, ending with lettered choices.
+[`premises/sample.md`](premises/sample.md) is the approved opening. The `<!-- post -->` block is the text, posted verbatim, and the `<!-- poll -->` block is the poll. The choices are not written as A/B/C in the post. The post ends with "Vote below". The text plus the poll labels stay within 280 characters, and each label is at most 25 characters.
+
+## Polls
+
+`ADVENTURE_VOTING=poll` is the default. Every chapter, including the opening, is posted with an X poll (`poll.options` and `poll.duration_minutes` on `POST /2/tweets`). `ADVENTURE_POLL_MINUTES` defaults to 1440, one day.
+
+`adventure advance` loads that poll with `GET /2/tweets/:id?expansions=attachments.poll_ids&poll.fields=options,voting_status,end_datetime`. An open poll does nothing. A closed poll takes the option with the most votes. A tie goes to the earlier option. If nobody voted, one option is chosen at random so the story continues. Set `ADVENTURE_NO_VOTES=nudge` to post the old quiet nudge instead. The next chapter is a reply to the Queen's own latest chapter, with a new poll.
+
+`ADVENTURE_VOTING=replies` keeps the older contest, where people reply and the most-liked reply wins.
+
+The poll id, options, and winning option are stored in `state/story.json`.
+
+## Reset
+
+The live posts stay up until you delete them. This clears the saved story and, with `--delete-post`, deletes those posts. It checks `GET /2/users/me` first and will not run without `--yes`.
+
+```bash
+adventure reset --yes --delete-post
+adventure start --dry-run
+adventure start
+```
+
+`reset` without `--delete-post` only clears `state/story.json` and leaves the posts on X. `start` still refuses to post while a story is saved.
 
 ## Dry run
 

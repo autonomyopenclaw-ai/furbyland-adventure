@@ -105,7 +105,7 @@ def test_unsafe_model_text_falls_back_to_the_template():
 
 def test_fenced_json_is_accepted():
     raw = '```json\n{"chapter": "The fox waits. What next?", "summary": "Waiting."}\n```'
-    assert parse_chapter_json(raw) == ("The fox waits. What next?", "Waiting.")
+    assert parse_chapter_json(raw) == ("The fox waits. What next?", "Waiting.", ())
 
 
 def test_explicit_provider_without_a_key_is_an_error():

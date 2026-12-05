@@ -6,6 +6,13 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from furbyland_adventure.polls import (
+    choose_poll_winner,
+    extract_poll_options,
+    lists_lettered_choices,
+    poll_fits,
+    validate_poll_options,
+)
 from furbyland_adventure.config import Settings
 from furbyland_adventure.errors import ConfigError, UsernameMismatch
 from furbyland_adventure.replies import Reply, nudge_text, select_reply
@@ -48,6 +55,8 @@ class RunResult:
     username: str = ""
     selected_reply_id: str | None = None
     ignored: dict[str, int] = field(default_factory=dict)
+    poll_options: list[str] = field(default_factory=list)
+    poll_minutes: int = 0
 
 
 class Adventure:
@@ -78,20 +87,27 @@ class Adventure:
                 "Refusing to post another opening. `adventure start` does not post "
                 "while state/story.json shows a story in progress."
             )
-        segments, summary, source = self._opening_segments(premise)
+        segments, summary, source, poll_options = self._opening_segments(premise)
         if dry_run:
             return RunResult(
                 action="start",
                 dry_run=True,
                 posts=segments,
                 chapter=1,
+                poll_options=list(poll_options),
+                poll_minutes=self.settings.poll_minutes if poll_options else 0,
                 message=(
                     "Dry run: nothing will be posted and the state file will not change.\n"
                     f"Writer: {source}."
                 ),
             )
         me = require_user(self._client(), self.settings.username)
-        ids = self._client().post_thread(segments, reply_to=None, allowed_reply_ids=set())
+        ids, poll_id = self._client().post_thread(
+            segments,
+            reply_to=None,
+            allowed_reply_ids=set(),
+            poll=self._poll_payload(poll_options),
+        )
         created_at = self._iso()
         new_state = StoryState(
             version=1,
@@ -100,6 +116,8 @@ class Adventure:
             thread_root_id=ids[0],
             conversation_id=ids[0],
             chapter_post_ids=list(ids),
+            current_poll_id=poll_id,
+            current_poll_options=list(poll_options),
             summary=summary,
             chapters=[
                 ChapterRecord(
@@ -107,6 +125,8 @@ class Adventure:
                     post_ids=ids,
                     text="\n\n".join(segments),
                     created_at=created_at,
+                    poll_id=poll_id,
+                    poll_options=list(poll_options),
                 )
             ],
             username=me.username,
@@ -120,6 +140,8 @@ class Adventure:
             post_ids=ids,
             chapter=1,
             username=me.username,
+            poll_options=list(poll_options),
+            poll_minutes=self.settings.poll_minutes if poll_options else 0,
             message=(
                 f"Posted chapter 1 as @{me.username}. "
                 f"State saved to {self.settings.state_path}."
@@ -140,6 +162,8 @@ class Adventure:
                 "The latest chapter post is not in chapter_post_ids, so this run "
                 "will not reply. Fix state/story.json before advancing."
             )
+        if self.settings.voting == "poll":
+            return self._advance_poll(state, dry_run=dry_run, me=me, ours=ours)
         read = self._client().read_story_replies(
             user_id=me.id,
             conversation_id=conversation_id,
@@ -231,7 +255,7 @@ class Adventure:
                     f"Writer: {draft.source}."
                 ),
             )
-        ids = self._client().post_thread(
+        ids, _poll_id = self._client().post_thread(
             segments,
             reply_to=state.current_post_id,
             allowed_reply_ids=ours,
@@ -314,7 +338,7 @@ class Adventure:
                     f"No usable replies. {read_note} {ignored_note}Would post a nudge."
                 ),
             )
-        ids = self._client().post_thread(
+        ids, _poll_id = self._client().post_thread(
             segments,
             reply_to=state.current_post_id,
             allowed_reply_ids=set(own_post_ids(state)),
@@ -342,17 +366,196 @@ class Adventure:
             ),
         )
 
-    def _opening_segments(self, premise: str) -> tuple[list[str], str, str]:
+    def _opening_segments(self, premise: str) -> tuple[list[str], str, str, tuple[str, ...]]:
         raw = extract_post_block_raw(premise)
+        options: tuple[str, ...] = ()
+        if self.settings.voting == "poll":
+            options = validate_poll_options(extract_poll_options(premise))
         if raw is not None:
             # The owner's post block is posted verbatim. Over 280 characters,
             # it becomes a short thread of replies to our own posts.
             segments = split_own_thread(raw, self.settings.max_chars)
+            if options:
+                self._require_poll_chapter(segments[-1], options)
             summary = excerpt(raw.replace("\n", " "), 240)
-            return segments, summary, "the premise file"
+            return segments, summary, "the premise file", options
         draft = self.writer.opening(premise, self.settings.max_chars)
         segments = split_own_thread(draft.text, self.settings.max_chars)
-        return segments, roll_summary("", draft.summary or segments[0]), draft.source
+        return segments, roll_summary("", draft.summary or segments[0]), draft.source, options
+
+    def _advance_poll(self, state: StoryState, *, dry_run: bool, me, ours: set[str]) -> RunResult:
+        poll = self._client().get_poll(state.current_post_id or "")
+        if poll.is_open:
+            when = f" until {poll.end_datetime}" if poll.end_datetime else ""
+            return RunResult(
+                action="wait",
+                dry_run=dry_run,
+                chapter=state.chapter,
+                username=me.username,
+                poll_options=[option.label for option in poll.options],
+                message=(
+                    f"Poll {poll.id} is still open{when}. "
+                    "Nothing was posted and the state file was not changed."
+                ),
+            )
+        label, how = choose_poll_winner(poll, self._rng(), self.settings.no_votes)
+        if label is None:
+            return self._no_replies(
+                state,
+                dry_run=dry_run,
+                ignored={},
+                username=me.username,
+                read_note="The poll closed with no votes.",
+            )
+        previous = state.chapters[-1].text if state.chapters else ""
+        credit = credit_phrase(label, "", False)
+        draft = self.writer.next_chapter(
+            summary=state.summary,
+            chapter_number=state.chapter + 1,
+            suggestion=label,
+            credit=credit,
+            max_chars=self.settings.max_chars,
+            allow_mentions=False,
+            previous_chapter=previous,
+            voting="poll",
+        )
+        options = draft.poll_options
+        if not options or lists_lettered_choices(draft.text) or not poll_fits(draft.text, options, self.settings.max_chars):
+            draft = self.template.next_chapter(
+                summary=state.summary,
+                chapter_number=state.chapter + 1,
+                suggestion=label,
+                credit=credit,
+                max_chars=self.settings.max_chars,
+                allow_mentions=False,
+                previous_chapter=previous,
+                voting="poll",
+            )
+            options = draft.poll_options
+        self._require_poll_chapter(draft.text, options)
+        segments = [draft.text]
+        if state.chapters:
+            state.chapters[-1].winning_option = label
+        choice = f'poll option "{label}" ({how})'
+        if dry_run:
+            return RunResult(
+                action="advance",
+                dry_run=True,
+                posts=segments,
+                chapter=state.chapter + 1,
+                username=me.username,
+                poll_options=list(options),
+                poll_minutes=self.settings.poll_minutes,
+                message=(
+                    "Dry run: nothing will be posted and the state file will not change.\n"
+                    f"Would continue from {choice}.\n"
+                    f"Writer: {draft.source}."
+                ),
+            )
+        ids, poll_id = self._client().post_thread(
+            segments,
+            reply_to=state.current_post_id,
+            allowed_reply_ids=ours,
+            poll=self._poll_payload(options),
+        )
+        new_chapter = state.chapter + 1
+        state.chapter = new_chapter
+        state.current_post_id = ids[-1]
+        state.current_poll_id = poll_id
+        state.current_poll_options = list(options)
+        for post_id in ids:
+            if post_id not in state.chapter_post_ids:
+                state.chapter_post_ids.append(post_id)
+        state.summary = roll_summary(state.summary, draft.summary)
+        state.nudged_chapter = None
+        state.last_nudge_post_id = None
+        state.username = me.username
+        state.updated_at = self._iso()
+        state.chapters.append(
+            ChapterRecord(
+                number=new_chapter,
+                post_ids=ids,
+                text=draft.text,
+                created_at=state.updated_at,
+                idea=label,
+                credit=credit,
+                poll_id=poll_id,
+                poll_options=list(options),
+            )
+        )
+        self.store.save(state)
+        return RunResult(
+            action="advance",
+            dry_run=False,
+            posts=segments,
+            post_ids=ids,
+            chapter=new_chapter,
+            username=me.username,
+            poll_options=list(options),
+            poll_minutes=self.settings.poll_minutes,
+            message=(
+                f"Posted chapter {new_chapter} as @{me.username} from {choice}. "
+                f"State saved to {self.settings.state_path}."
+            ),
+        )
+
+    def reset(self, *, dry_run: bool, delete_posts: bool) -> RunResult:
+        state = self.store.load()
+        ids = own_post_ids(state)
+        if not story_started(state):
+            return RunResult(
+                action="reset",
+                dry_run=dry_run,
+                message="No story is saved. Nothing was changed.",
+            )
+        if dry_run:
+            action = "delete those posts and clear" if delete_posts else "clear"
+            listed = ", ".join(ids) if ids else "none"
+            return RunResult(
+                action="reset",
+                dry_run=True,
+                post_ids=ids,
+                message=(
+                    "Dry run: nothing will be deleted and the state file will not change.\n"
+                    f"Would {action} state/story.json. Post ids: {listed}."
+                ),
+            )
+        me = require_user(self._client(), self.settings.username)
+        if delete_posts:
+            for post_id in reversed(ids):
+                self._client().delete_tweet(post_id)
+        self.store.save(StoryState())
+        deleted = f" Deleted {len(ids)} post(s)." if delete_posts else " Posts on X were left in place."
+        return RunResult(
+            action="reset",
+            dry_run=False,
+            post_ids=ids,
+            username=me.username,
+            message=(
+                f"Cleared {self.settings.state_path}.{deleted} "
+                "`adventure start` can post a new opening."
+            ),
+        )
+
+    def _poll_payload(self, options: tuple[str, ...] | list[str]) -> dict | None:
+        if self.settings.voting != "poll" or not options:
+            return None
+        return {
+            "options": list(options),
+            "duration_minutes": self.settings.poll_minutes,
+        }
+
+    def _require_poll_chapter(self, text: str, options: tuple[str, ...] | list[str]) -> None:
+        if lists_lettered_choices(text):
+            raise ConfigError("A poll chapter must not list A/B/C choices. Put them on the poll.")
+        if "vote below" not in text.lower():
+            raise ConfigError('A poll chapter must end with a "Vote below" line.')
+        if not poll_fits(text, options, self.settings.max_chars):
+            weight = len(text) + sum(len(option) for option in options)
+            raise ConfigError(
+                f"The chapter plus poll is {weight} characters. "
+                f"The limit is {self.settings.max_chars}, and each option must be 25 or fewer."
+            )
 
     def _client(self) -> XClient:
         if self.client is None:

@@ -18,6 +18,9 @@ class ChapterRecord:
     chosen_reply_id: str | None = None
     idea: str | None = None
     credit: str | None = None
+    poll_id: str | None = None
+    poll_options: list[str] = field(default_factory=list)
+    winning_option: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -28,6 +31,9 @@ class ChapterRecord:
             "chosen_reply_id": self.chosen_reply_id,
             "idea": self.idea,
             "credit": self.credit,
+            "poll_id": self.poll_id,
+            "poll_options": list(self.poll_options),
+            "winning_option": self.winning_option,
         }
 
     @classmethod
@@ -40,6 +46,9 @@ class ChapterRecord:
             chosen_reply_id=_optional_str(raw.get("chosen_reply_id")),
             idea=_optional_str(raw.get("idea")),
             credit=_optional_str(raw.get("credit")),
+            poll_id=_optional_str(raw.get("poll_id")),
+            poll_options=[str(item) for item in raw.get("poll_options") or [] if str(item).strip()],
+            winning_option=_optional_str(raw.get("winning_option")),
         )
 
 
@@ -51,6 +60,8 @@ class StoryState:
     thread_root_id: str | None = None
     conversation_id: str | None = None
     chapter_post_ids: list[str] = field(default_factory=list)
+    current_poll_id: str | None = None
+    current_poll_options: list[str] = field(default_factory=list)
     summary: str = ""
     chapters: list[ChapterRecord] = field(default_factory=list)
     nudged_chapter: int | None = None
@@ -66,6 +77,8 @@ class StoryState:
             "thread_root_id": self.thread_root_id,
             "conversation_id": self.conversation_id,
             "chapter_post_ids": list(self.chapter_post_ids),
+            "current_poll_id": self.current_poll_id,
+            "current_poll_options": list(self.current_poll_options),
             "summary": self.summary,
             "chapters": [chapter.to_dict() for chapter in self.chapters],
             "nudged_chapter": self.nudged_chapter,
@@ -98,6 +111,10 @@ class StoryState:
             thread_root_id=thread_root_id,
             conversation_id=conversation_id,
             chapter_post_ids=chapter_post_ids,
+            current_poll_id=_optional_str(raw.get("current_poll_id")),
+            current_poll_options=[
+                str(item) for item in raw.get("current_poll_options") or [] if str(item).strip()
+            ],
             summary=str(raw.get("summary") or ""),
             chapters=chapters,
             nudged_chapter=_optional_int(raw.get("nudged_chapter")),

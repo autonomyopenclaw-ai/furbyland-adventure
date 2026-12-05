@@ -5,6 +5,8 @@
   "thread_root_id": null,
   "conversation_id": null,
   "chapter_post_ids": [],
+  "current_poll_id": null,
+  "current_poll_options": [],
   "summary": "",
   "chapters": [],
   "nudged_chapter": null,

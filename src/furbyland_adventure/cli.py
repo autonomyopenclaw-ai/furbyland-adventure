@@ -10,7 +10,7 @@ from furbyland_adventure.auth import run_auth
 from furbyland_adventure.config import load_settings
 from furbyland_adventure.dotenv import load_dotenv
 from furbyland_adventure.engine import Adventure, render_status, require_user
-from furbyland_adventure.errors import AdventureError
+from furbyland_adventure.errors import AdventureError, ConfigError
 from furbyland_adventure.state import StateStore
 from furbyland_adventure.writer import build_writer
 from furbyland_adventure.x_client import build_x_client
@@ -61,6 +61,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     status.set_defaults(func=cmd_status)
 
+    reset = sub.add_parser("reset", help="Clear the saved story so start can run again.")
+    reset.add_argument("--yes", action="store_true", help="Confirm the reset.")
+    reset.add_argument(
+        "--delete-post",
+        action="store_true",
+        help="Delete this story's posts from X before clearing state.",
+    )
+    reset.add_argument("--dry-run", action="store_true", help="Show the reset. Do not delete or clear.")
+    reset.set_defaults(func=cmd_reset)
+
     auth = sub.add_parser("auth", help="Authorize the adventure account with a PIN.")
     auth.add_argument("--pin", help="PIN from X. If omitted, you are prompted.")
     auth.set_defaults(func=cmd_auth)
@@ -110,6 +120,23 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reset(args: argparse.Namespace) -> int:
+    if not args.yes:
+        raise ConfigError(
+            "Refusing to reset without --yes. "
+            "Run `adventure reset --yes --delete-post` to delete the story posts and clear state."
+        )
+    settings = load_settings()
+    store = StateStore(settings.state_path)
+    client = None if args.dry_run else _ready_client(settings)
+    result = Adventure(settings, client, build_writer(settings), store).reset(
+        dry_run=args.dry_run,
+        delete_posts=args.delete_post,
+    )
+    _print_result(result)
+    return 0
+
+
 def cmd_auth(args: argparse.Namespace) -> int:
     settings = load_settings()
     run_auth(settings, pin=args.pin)
@@ -144,6 +171,11 @@ def _print_result(result) -> None:
         label = f"Post {index}" if len(result.posts) > 1 else "Post"
         print(f"{label} ({len(post)} characters):")
         print(post)
+        print()
+    if result.poll_options:
+        print(f"Poll ({result.poll_minutes} minutes):")
+        for option in result.poll_options:
+            print(f"- {option} ({len(option)} characters)")
         print()
     handle = result.username
     for post_id in result.post_ids:
