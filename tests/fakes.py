@@ -26,7 +26,9 @@ class FakeSession:
         self.calls = []
         self.me = {"id": "42", "name": "Adventure", "username": "adventurer"}
         self.search_pages = [{"meta": {"result_count": 0}}]
+        self.mention_pages = [{"meta": {"result_count": 0}}]
         self._search_i = 0
+        self._mention_i = 0
         self.fail = {}
         self._next_id = 1000
 
@@ -36,6 +38,15 @@ class FakeSession:
             if "me" in self.fail:
                 return self.fail["me"]
             return FakeResponse(200, {"data": dict(self.me)})
+        if "/mentions" in url:
+            if "mentions" in self.fail:
+                return self.fail["mentions"]
+            if self._mention_i >= len(self.mention_pages):
+                page = {"meta": {"result_count": 0}}
+            else:
+                page = self.mention_pages[self._mention_i]
+                self._mention_i += 1
+            return FakeResponse(200, page)
         if "/2/tweets/search/recent" in url:
             if "search" in self.fail:
                 return self.fail["search"]
@@ -90,8 +101,8 @@ PREMISE = (
 )
 
 
-def tweet(tweet_id, text, author_id, created_at, likes, replied_to):
-    return {
+def tweet(tweet_id, text, author_id, created_at, likes, replied_to, conversation_id=None):
+    payload = {
         "id": tweet_id,
         "text": text,
         "author_id": author_id,
@@ -99,6 +110,9 @@ def tweet(tweet_id, text, author_id, created_at, likes, replied_to):
         "public_metrics": {"like_count": likes},
         "referenced_tweets": [{"type": "replied_to", "id": replied_to}],
     }
+    if conversation_id:
+        payload["conversation_id"] = conversation_id
+    return payload
 
 
 def user(user_id, username, name=None):

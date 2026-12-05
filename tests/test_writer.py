@@ -74,7 +74,7 @@ def test_model_failure_uses_the_template_and_hides_the_key():
     )
     assert draft.source == "template"
     assert "mirror pond" in draft.text
-    assert "a reader" in draft.text
+    assert "I take up" in draft.text
     assert "SUPERSECRETKEY" not in writer.last_warning
     assert "SUPERSECRETKEY" not in draft.text
 

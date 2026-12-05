@@ -3,9 +3,13 @@ name: Advance the adventure
 # Posts the next chapter from replies to the latest one, then commits
 # state/story.json so the following run remembers the thread.
 #
-# The schedule is commented out on purpose. Run start by hand, look at the
-# post, then uncomment the cron when you want this to continue on its own.
-# Recent search only sees about 7 days of replies, so a daily run is enough.
+# The schedule is commented out on purpose. Post the opening, look at it,
+# then uncomment the cron. One chapter a day at 18:00 UTC (noon CT).
+# That misses her other posts at 8:00 AM, 1:00 PM, and 7:15 PM CT.
+#
+# Secrets: X_API_KEY, X_API_SECRET, and her existing OAuth 1.0a user tokens
+# as ADVENTURE_ACCESS_TOKEN and ADVENTURE_ACCESS_TOKEN_SECRET.
+# No new PIN login. The username below is @QueenOfFurbies.
 
 on:
   workflow_dispatch:
@@ -24,7 +28,7 @@ on:
         type: boolean
         default: false
   # schedule:
-  #   - cron: "0 16 * * *"
+  #   - cron: "0 18 * * *"
 
 concurrency:
   group: adventure-advance
@@ -49,9 +53,10 @@ jobs:
         env:
           X_API_KEY: ${{ secrets.X_API_KEY }}
           X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          # Existing OAuth 1.0a user tokens for @QueenOfFurbies. Not new tokens.
           ADVENTURE_ACCESS_TOKEN: ${{ secrets.ADVENTURE_ACCESS_TOKEN }}
           ADVENTURE_ACCESS_TOKEN_SECRET: ${{ secrets.ADVENTURE_ACCESS_TOKEN_SECRET }}
-          ADVENTURE_USERNAME: ${{ secrets.ADVENTURE_USERNAME }}
+          ADVENTURE_USERNAME: QueenOfFurbies
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |

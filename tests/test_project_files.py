@@ -1,15 +1,27 @@
 from furbyland_adventure.state import StateStore
-from furbyland_adventure.textutil import extract_post_block
+from furbyland_adventure.textutil import extract_post_block_raw
 
 from tests.conftest import ROOT
 
+APPROVED_OPENING = (
+    "Hear ye, loyal subjects! The Golden Nugget has vanished from my throne room, "
+    "and a trail of glitter leads into the Whispering Woods. \U0001f451\n"
+    "\n"
+    "Shall your Queen:\n"
+    "A) Follow the glitter\n"
+    "B) Question the royal guards\n"
+    "C) Summon the Oracle Furby\n"
+    "\n"
+    "Reply with your choice. The most-liked wins!"
+)
 
-def test_sample_premise_opening_fits_in_one_post():
+
+def test_sample_premise_opening_is_the_approved_text():
     premise = (ROOT / "premises" / "sample.md").read_text(encoding="utf-8")
-    opening = extract_post_block(premise)
-    assert opening
+    opening = extract_post_block_raw(premise)
+    assert opening == APPROVED_OPENING
     assert len(opening) <= 280
-    assert opening.endswith("?")
+    assert "\U0001f451" in opening
 
 
 def test_seed_state_is_a_story_that_has_not_started():
@@ -24,6 +36,8 @@ def test_schedule_is_commented_out_until_someone_opts_in():
     assert "workflow_dispatch" in text
     assert "X_API_KEY" in text
     assert "ADVENTURE_ACCESS_TOKEN_SECRET" in text
+    assert "QueenOfFurbies" in text
+    assert '0 18 * * *' in text
     saw_schedule = False
     for line in text.splitlines():
         stripped = line.strip()

@@ -57,7 +57,7 @@ def test_pin_flow_saves_tokens_and_never_prints_the_consumer_secret(tmp_path):
 
     factory = RecordingFactory()
     run_auth(
-        _settings(tmp_path),
+        _settings(tmp_path, username="adventurer"),
         pin="1234567",
         output_fn=output.append,
         session_factory=factory,

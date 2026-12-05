@@ -10,20 +10,26 @@ from furbyland_adventure.config import Settings
 from furbyland_adventure.errors import ConfigError, UsernameMismatch
 from furbyland_adventure.replies import Reply, nudge_text, select_reply
 from furbyland_adventure.safety import format_ignored, rejection_reason
-from furbyland_adventure.state import ChapterRecord, StateStore, StoryState
+from furbyland_adventure.state import (
+    ChapterRecord,
+    StateStore,
+    StoryState,
+    own_post_ids,
+    story_started,
+)
 from furbyland_adventure.textutil import (
-    clean_whitespace,
     credit_phrase,
-    ensure_question,
     excerpt,
-    extract_post_block,
+    extract_post_block_raw,
     fit_posts,
     idea_in_text,
+    resolve_player_reply,
     roll_summary,
     safe_handle,
     scrub_mentions,
+    split_own_thread,
 )
-from furbyland_adventure.writer import Draft, TemplateWriter
+from furbyland_adventure.writer import TemplateWriter, has_choice_menu
 from furbyland_adventure.x_client import User, XClient
 
 GENERIC_CHAPTER = (
@@ -62,25 +68,18 @@ class Adventure:
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.rng = rng
 
-    def start(self, premise: str, *, dry_run: bool, force: bool) -> RunResult:
+    def start(self, premise: str, *, dry_run: bool, force: bool = False) -> RunResult:
+        del force  # A second opening is never posted, even if a caller asks.
         state = self.store.load()
-        if state.chapter > 0 and not force:
+        if story_started(state):
             raise ConfigError(
-                f"A story is already in progress at chapter {state.chapter} "
-                f"(post {state.current_post_id}). Run `adventure advance`, "
-                "or `adventure start --force` to replace that state and begin again."
+                "A story is already started "
+                f"(chapter {state.chapter}, post {state.current_post_id}). "
+                "Refusing to post another opening. `adventure start` does not post "
+                "while state/story.json shows a story in progress."
             )
-        draft, used_block = self._opening_draft(premise)
-        segments = finalize_chapter(
-            draft.text,
-            max_chars=self.settings.max_chars,
-            split=self.settings.split_long,
-            allow_handle=None,
-            scrub=False,
-        )
-        summary = roll_summary("", draft.summary or segments[0])
+        segments, summary, source = self._opening_segments(premise)
         if dry_run:
-            source = "the premise file" if used_block else draft.source
             return RunResult(
                 action="start",
                 dry_run=True,
@@ -92,23 +91,26 @@ class Adventure:
                 ),
             )
         me = require_user(self._client(), self.settings.username)
-        ids = self._client().post_thread(segments, reply_to=None)
+        ids = self._client().post_thread(segments, reply_to=None, allowed_reply_ids=set())
+        created_at = self._iso()
         new_state = StoryState(
             version=1,
             chapter=1,
             current_post_id=ids[-1],
             thread_root_id=ids[0],
+            conversation_id=ids[0],
+            chapter_post_ids=list(ids),
             summary=summary,
             chapters=[
                 ChapterRecord(
                     number=1,
                     post_ids=ids,
                     text="\n\n".join(segments),
-                    created_at=self._iso(),
+                    created_at=created_at,
                 )
             ],
             username=me.username,
-            updated_at=self._iso(),
+            updated_at=created_at,
         )
         self.store.save(new_state)
         return RunResult(
@@ -126,15 +128,31 @@ class Adventure:
 
     def advance(self, *, dry_run: bool) -> RunResult:
         state = self.store.load()
-        if state.chapter < 1 or not state.current_post_id or not state.thread_root_id:
+        conversation_id = state.conversation_id or state.thread_root_id
+        if state.chapter < 1 or not state.current_post_id or not conversation_id:
             raise ConfigError(
                 "There is no story yet. Edit the premise and run `adventure start` first."
             )
         me = require_user(self._client(), self.settings.username)
-        fetched = self._client().direct_replies(
-            conversation_id=state.thread_root_id,
-            post_id=state.current_post_id,
+        ours = set(own_post_ids(state))
+        if state.current_post_id not in ours:
+            raise ConfigError(
+                "The latest chapter post is not in chapter_post_ids, so this run "
+                "will not reply. Fix state/story.json before advancing."
+            )
+        read = self._client().read_story_replies(
+            user_id=me.id,
+            conversation_id=conversation_id,
+            after=state.chapters[-1].created_at if state.chapters else "",
             own_user_id=me.id,
+            own_post_ids=ours,
+            max_reads=self.settings.max_reads,
+            search_fallback=self.settings.search_fallback,
+        )
+        fetched = read.replies
+        read_note = (
+            f"Read {read.posts_read} post(s) via {read.source}"
+            + (" (recent-search fallback)." if read.fallback_used else " (mentions).")
         )
         kept: list[Reply] = []
         ignored: dict[str, int] = {}
@@ -145,10 +163,18 @@ class Adventure:
             else:
                 ignored[reason] = ignored.get(reason, 0) + 1
         if not kept:
-            return self._no_replies(state, dry_run=dry_run, ignored=ignored, username=me.username)
+            return self._no_replies(
+                state,
+                dry_run=dry_run,
+                ignored=ignored,
+                username=me.username,
+                read_note=read_note,
+            )
         chosen = select_reply(kept, self.settings.selection, self._rng())
+        previous = state.chapters[-1].text if state.chapters else ""
+        _letter, resolved_idea = resolve_player_reply(chosen.text, previous)
         allow_handle = safe_handle(chosen.username) if self.settings.credit_mentions else None
-        credit = credit_phrase(chosen.text, chosen.username, allow_handle is not None)
+        credit = credit_phrase(resolved_idea, chosen.username, allow_handle is not None)
         draft = self.writer.next_chapter(
             summary=state.summary,
             chapter_number=state.chapter + 1,
@@ -156,6 +182,7 @@ class Adventure:
             credit=credit,
             max_chars=self.settings.max_chars,
             allow_mentions=allow_handle is not None,
+            previous_chapter=previous,
         )
         segments = finalize_chapter(
             draft.text,
@@ -164,7 +191,7 @@ class Adventure:
             allow_handle=allow_handle,
             scrub=True,
         )
-        if not _credits(segments, chosen.text, allow_handle):
+        if not _chapter_ok(segments, resolved_idea, allow_handle):
             draft = self.template.next_chapter(
                 summary=state.summary,
                 chapter_number=state.chapter + 1,
@@ -172,6 +199,7 @@ class Adventure:
                 credit=credit,
                 max_chars=self.settings.max_chars,
                 allow_mentions=allow_handle is not None,
+                previous_chapter=previous,
             )
             segments = finalize_chapter(
                 draft.text,
@@ -198,14 +226,22 @@ class Adventure:
                 ignored=ignored,
                 message=(
                     "Dry run: nothing will be posted and the state file will not change.\n"
-                    f"Usable replies: {len(kept)}. {ignored_note}"
+                    f"{read_note} Usable replies: {len(kept)}. {ignored_note}"
                     f"Would continue from {choice}.\n"
                     f"Writer: {draft.source}."
                 ),
             )
-        ids = self._client().post_thread(segments, reply_to=state.current_post_id)
+        ids = self._client().post_thread(
+            segments,
+            reply_to=state.current_post_id,
+            allowed_reply_ids=ours,
+        )
         state.chapter = new_chapter
         state.current_post_id = ids[-1]
+        state.conversation_id = conversation_id
+        for post_id in ids:
+            if post_id not in state.chapter_post_ids:
+                state.chapter_post_ids.append(post_id)
         state.summary = summary
         state.nudged_chapter = None
         state.last_nudge_post_id = None
@@ -218,7 +254,7 @@ class Adventure:
                 text="\n\n".join(segments),
                 created_at=state.updated_at,
                 chosen_reply_id=chosen.id,
-                idea=excerpt(chosen.text, 120),
+                idea=excerpt(resolved_idea, 120),
                 credit=credit,
             )
         )
@@ -236,7 +272,7 @@ class Adventure:
             ignored=ignored,
             message=(
                 f"Posted chapter {new_chapter} as @{me.username} from {choice}. "
-                f"{ignored_note}State saved to {self.settings.state_path}.{extra}"
+                f"{read_note} {ignored_note}State saved to {self.settings.state_path}.{extra}"
             ),
         )
 
@@ -247,6 +283,7 @@ class Adventure:
         dry_run: bool,
         ignored: dict[str, int],
         username: str,
+        read_note: str,
     ) -> RunResult:
         ignored_note = format_ignored(ignored)
         already_nudged = state.nudged_chapter == state.chapter
@@ -261,7 +298,7 @@ class Adventure:
                 chapter=state.chapter,
                 username=username,
                 ignored=ignored,
-                message=f"No usable replies. {ignored_note}{why}",
+                message=f"No usable replies. {read_note} {ignored_note}{why}",
             )
         segments = fit_posts(nudge_text(self.settings.selection), self.settings.max_chars, False)
         if dry_run:
@@ -274,12 +311,19 @@ class Adventure:
                 ignored=ignored,
                 message=(
                     "Dry run: nothing will be posted and the state file will not change.\n"
-                    f"No usable replies. {ignored_note}Would post a nudge."
+                    f"No usable replies. {read_note} {ignored_note}Would post a nudge."
                 ),
             )
-        ids = self._client().post_thread(segments, reply_to=state.current_post_id)
+        ids = self._client().post_thread(
+            segments,
+            reply_to=state.current_post_id,
+            allowed_reply_ids=set(own_post_ids(state)),
+        )
         state.nudged_chapter = state.chapter
         state.last_nudge_post_id = ids[-1]
+        for post_id in ids:
+            if post_id not in state.chapter_post_ids:
+                state.chapter_post_ids.append(post_id)
         state.updated_at = self._iso()
         state.username = username
         self.store.save(state)
@@ -292,26 +336,30 @@ class Adventure:
             username=username,
             ignored=ignored,
             message=(
-                f"No usable replies. {ignored_note}"
+                f"No usable replies. {read_note} {ignored_note}"
                 "Posted a nudge and left the chapter where it is, "
                 f"so later replies to it still count. State saved to {self.settings.state_path}."
             ),
         )
 
-    def _opening_draft(self, premise: str) -> tuple[Draft, bool]:
-        block = extract_post_block(premise)
-        if block:
-            text = ensure_question(clean_whitespace(block))
-            if len(text) <= self.settings.max_chars:
-                return Draft(text=text, summary=excerpt(text, 240), source="premise"), True
+    def _opening_segments(self, premise: str) -> tuple[list[str], str, str]:
+        raw = extract_post_block_raw(premise)
+        if raw is not None:
+            # The owner's post block is posted verbatim. Over 280 characters,
+            # it becomes a short thread of replies to our own posts.
+            segments = split_own_thread(raw, self.settings.max_chars)
+            summary = excerpt(raw.replace("\n", " "), 240)
+            return segments, summary, "the premise file"
         draft = self.writer.opening(premise, self.settings.max_chars)
-        return draft, False
+        segments = split_own_thread(draft.text, self.settings.max_chars)
+        return segments, roll_summary("", draft.summary or segments[0]), draft.source
 
     def _client(self) -> XClient:
         if self.client is None:
             raise ConfigError(
                 "This command needs X credentials. Set the variables in .env.example "
-                "and run `adventure auth` if you do not have adventure tokens yet."
+                "ADVENTURE_ACCESS_TOKEN and ADVENTURE_ACCESS_TOKEN_SECRET are "
+                "@QueenOfFurbies's existing user tokens. A new PIN login is optional."
             )
         return self.client
 
@@ -340,9 +388,9 @@ def require_user(client: XClient, expected: str) -> User:
         raise UsernameMismatch(
             f"Authenticated as @{me.username}, but ADVENTURE_USERNAME is "
             f"@{expected.lstrip('@')}. Refusing to post. The access tokens are for "
-            "a different account. Run `adventure auth` while logged in as the "
-            "adventure account, then update ADVENTURE_ACCESS_TOKEN and "
-            "ADVENTURE_ACCESS_TOKEN_SECRET."
+            "a different account. Put @QueenOfFurbies's existing OAuth 1.0a "
+            "user tokens in ADVENTURE_ACCESS_TOKEN and ADVENTURE_ACCESS_TOKEN_SECRET. "
+            "A new PIN login is only needed if those tokens are missing."
         )
     return me
 
@@ -355,17 +403,27 @@ def finalize_chapter(
     allow_handle: str | None,
     scrub: bool,
 ) -> list[str]:
-    cleaned = clean_whitespace(text)
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if scrub:
         cleaned = scrub_mentions(cleaned, allow_handle)
         if rejection_reason(cleaned):
             cleaned = GENERIC_CHAPTER
+    if len(cleaned) <= max_chars and has_choice_menu(cleaned):
+        return [cleaned]
+    if len(cleaned) <= max_chars and "?" in cleaned:
+        return [cleaned]
+    if split or "\n" in cleaned:
+        parts = split_own_thread(cleaned, max_chars)
+        if all(len(part) <= max_chars for part in parts):
+            return parts
     return fit_posts(cleaned, max_chars, split)
 
 
-def _credits(segments: list[str], suggestion: str, allow_handle: str | None) -> bool:
-    text = " ".join(segments)
-    if not idea_in_text(text, suggestion):
+def _chapter_ok(segments: list[str], idea: str, allow_handle: str | None) -> bool:
+    text = "\n".join(segments)
+    if not idea_in_text(text, idea):
+        return False
+    if not has_choice_menu(text):
         return False
     if allow_handle:
         return f"@{allow_handle.lower()}" in text.lower()
@@ -394,7 +452,17 @@ def render_status(settings: Settings, state: StoryState) -> str:
             else "Long chapters: shortened to one post"
         ),
         f"Writer: {settings.writer_label()}",
+        f"Reply reads per run: {settings.max_reads} (mentions, $0.001 each)",
+        (
+            "Recent-search fallback: on"
+            if settings.search_fallback
+            else "Recent-search fallback: off"
+        ),
     ]
+    if state.conversation_id:
+        lines.append(f"Conversation id: {state.conversation_id}")
+    if state.chapter_post_ids:
+        lines.append("Chapter post ids: " + ", ".join(state.chapter_post_ids))
     if state.current_post_id:
         handle = state.username or settings.username
         if handle:

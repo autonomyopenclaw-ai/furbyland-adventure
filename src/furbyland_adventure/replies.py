@@ -18,6 +18,7 @@ class Reply:
     created_at: str
     like_count: int
     replied_to_id: str | None
+    conversation_id: str = ""
 
 
 def select_reply(replies: list[Reply], mode: str, rng: random.Random) -> Reply:

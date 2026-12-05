@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from furbyland_adventure.textutil import clean_whitespace, normalize_hidden
+from furbyland_adventure.textutil import clean_whitespace, is_choice_reply, normalize_hidden
 
 # Whole words only, so names like Dickens and words like "hello" stay usable.
 _OFFENSIVE = re.compile(
@@ -76,12 +76,15 @@ _URL = re.compile(r"https?://|www\.", re.IGNORECASE)
 def rejection_reason(text: str) -> str | None:
     """Return a short reason, or None when the reply can be a story idea."""
     compact = clean_whitespace(normalize_hidden(text or ""))
-    if sum(1 for character in compact if character.isalpha()) < 2:
-        return "empty"
     if _INJECTION.search(compact):
         return "prompt-injection"
     if _OFFENSIVE.search(compact):
         return "offensive"
+    # "A", "B)", and "I choose C" are real answers to a lettered chapter.
+    if is_choice_reply(compact):
+        return None
+    if sum(1 for character in compact if character.isalpha()) < 2:
+        return "empty"
     if _spam(compact):
         return "spam"
     return None

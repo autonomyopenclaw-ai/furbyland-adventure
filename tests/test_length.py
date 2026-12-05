@@ -77,6 +77,8 @@ def test_template_chapter_stays_within_a_short_limit():
         allow_mentions=False,
     )
     assert len(draft.text) <= 80
-    assert "?" in draft.text
+    assert "A)" in draft.text
+    assert "B)" in draft.text
+    assert "Reply" in draft.text
     assert "@" not in draft.text
-    assert "reader" in draft.text
+    assert "listen" in draft.text.lower()

@@ -3,6 +3,8 @@
   "chapter": 0,
   "current_post_id": null,
   "thread_root_id": null,
+  "conversation_id": null,
+  "chapter_post_ids": [],
   "summary": "",
   "chapters": [],
   "nudged_chapter": null,

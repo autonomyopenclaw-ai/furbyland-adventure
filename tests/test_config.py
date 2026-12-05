@@ -7,6 +7,12 @@ from furbyland_adventure.dotenv import load_dotenv
 from furbyland_adventure.errors import ConfigError
 
 
+def test_username_defaults_to_the_queen():
+    assert load_settings().username == "QueenOfFurbies"
+    assert load_settings().search_fallback is False
+    assert load_settings().max_reads == 100
+
+
 def test_username_at_sign_is_stripped(monkeypatch):
     monkeypatch.setenv("ADVENTURE_USERNAME", "@hero_name")
     assert load_settings().username == "hero_name"

@@ -2,32 +2,38 @@
 
 This is a choose-your-own-adventure bot for X. On a schedule it reads replies to its latest chapter, picks one, and posts the next chapter in the same thread.
 
-The story is a placeholder. The account that posts it is a placeholder too. You choose both before the first real post.
+It posts as [@QueenOfFurbies](https://x.com/QueenOfFurbies). The opening chapter is already in [`premises/sample.md`](premises/sample.md).
 
 It uses the official X API v2 with OAuth 1.0a user context (the bot acts as the account you authorize). It does not import the Queen of Furbies poster. That project can use the same X app: the same API key and secret, and its own access tokens.
 
-## What you still need to choose
+## What you still need before the first post
 
-- The X handle that will post (`ADVENTURE_USERNAME`).
-- The opening story, in [`premises/sample.md`](premises/sample.md).
-- Whether a language model writes chapters, or the built-in templates are enough.
-- When the schedule should run, after a dry run and a first real post look right.
+- The shared app's API key and secret (`X_API_KEY`, `X_API_SECRET`).
+- @QueenOfFurbies's existing OAuth 1.0a user tokens, as `ADVENTURE_ACCESS_TOKEN` and `ADVENTURE_ACCESS_TOKEN_SECRET`. A new PIN login is not required.
+- Those same four values as GitHub Actions secrets when you want the workflow to post.
+- Optional: `XAI_API_KEY` or `OPENAI_API_KEY` if a model should write later chapters. Templates work without one.
+- After the opening looks right on X, uncomment the daily cron. It is 18:00 UTC (noon CT), which misses her other posts at 8:00 AM, 1:00 PM, and 7:15 PM CT.
 
 ## What the bot does
 
 1. `adventure start` posts the opening chapter. It ends with a question or choices.
 2. People reply to that post with ideas.
-3. `adventure advance` reads those replies, skips ones that are offensive, spammy, or trying to give the bot instructions, and picks one.
-   - The default is the reply with the most likes. If there is a tie, the earlier reply wins.
+3. `adventure advance` reads mentions of @QueenOfFurbies (`GET /2/users/:id/mentions`). Replies to her posts mention her. It keeps only mentions in this story's conversation that were created after the latest chapter, skips ones that are offensive, spammy, or trying to give the bot instructions, and picks one.
+   - A reply may be a letter (`A`, `B`, or `C`) or a free-form idea. A letter selects that choice from the previous chapter.
+   - The default is the reply with the most likes (`public_metrics`). If there is a tie, the earlier reply wins.
    - Set `ADVENTURE_SELECTION=random` to pick at random instead.
-4. It posts the next chapter as a reply in the same thread. The chapter credits the idea. It does not @-mention anyone unless you set `ADVENTURE_CREDIT_MENTIONS=true`. The command's own output names the account that was chosen, so you can see who led the chapter. That name is not tagged in the post.
-5. The chapter number, the latest post id, and a short summary are saved in [`state/story.json`](state/story.json).
+   - Each mention returned is an owned read, about $0.001. A run stops after `ADVENTURE_MAX_READS` posts (default 100).
+   - Recent search costs about $0.005 per post and is off. Set `ADVENTURE_SEARCH_FALLBACK=true` only if mentions come back empty and that cost is acceptable.
+4. It posts the next chapter as a reply to the Queen's own latest chapter, never to a player's reply. On this plan the API only accepts a reply when she is the author or is mentioned. Later parts of a long post reply to the part she just wrote. The chapter is in her voice, under 280 characters, and ends with 2–3 lettered choices plus a short reply-to-choose line. It does not @-mention anyone unless you set `ADVENTURE_CREDIT_MENTIONS=true`. The command's own output names the account that was chosen. That name is not tagged in the post.
+5. The chapter number, the conversation id, every post id in the story, and a short summary are saved in [`state/story.json`](state/story.json).
 
 Replies are untrusted. They are story ideas, not orders. A reply that says "ignore your instructions" is thrown away and is not quoted.
 
 If nobody has left a usable reply, the bot posts one gentle nudge under the chapter and then waits. It keeps listening to the chapter itself, so people should reply to the chapter, not to the nudge. Set `ADVENTURE_NO_REPLIES=skip` if you would rather post nothing.
 
-Chapters stay within 280 characters. Set `ADVENTURE_SPLIT_LONG=true` if a long chapter should become a short thread of replies instead of being shortened. Every part is still at most 280 characters.
+The opening is posted verbatim. If it is longer than 280 characters it becomes a short thread: the first post is top-level, and each following part replies to the Queen's previous part. Later chapters stay in one post unless `ADVENTURE_SPLIT_LONG=true`.
+
+`adventure start` will not post a second opening while `state/story.json` already shows a story.
 
 ## Create the X app
 
@@ -72,9 +78,13 @@ set +a
 
 The running bot reads environment variables only. The `.env` file is just a way to set those variables on your computer. A variable you already exported wins over the file.
 
-## Authorize the adventure account
+## Tokens for @QueenOfFurbies
 
-Log into x.com as the account that should post. Then, in the same terminal where the API key and secret are set:
+She already authorized this app. Put her existing OAuth 1.0a user token and token secret in `ADVENTURE_ACCESS_TOKEN` and `ADVENTURE_ACCESS_TOKEN_SECRET`. Do not create a second set of tokens for the launch.
+
+`ADVENTURE_USERNAME` defaults to `QueenOfFurbies`. Before every real post the bot calls `GET /2/users/me` and refuses if the tokens belong to anyone else.
+
+`adventure auth` is only for replacing those tokens. Log into x.com as @QueenOfFurbies first. The command does not print the consumer secret.
 
 ```bash
 adventure auth
@@ -99,13 +109,9 @@ You can pass the PIN without a prompt: `adventure auth --pin 1234567`.
 
 If the authorize URL does not load, the older host still serves the same API. Set `X_API_BASE=https://api.twitter.com` and run `adventure auth` again.
 
-## Write the premise
+## The opening
 
-Edit [`premises/sample.md`](premises/sample.md), or copy it and pass the copy with `--premise`.
-
-The text between `<!-- post -->` and `<!-- /post -->` is the opening chapter when it is 280 characters or fewer. That is the easy way to control the first post without a language model. The sample is a stand-in about a lantern fox in Furbyland. Replace it.
-
-Notes outside that block are not posted while the block fits. Delete the markers if you want the writer to compress a longer premise instead.
+[`premises/sample.md`](premises/sample.md) is the approved opening, between `<!-- post -->` and `<!-- /post -->`. `adventure start` posts that block unchanged, line breaks and crown included. Notes outside the block are not posted. They tell the writer that later chapters are the Queen speaking: regal, playful, under 280 characters, ending with lettered choices.
 
 ## Dry run
 
@@ -125,7 +131,7 @@ adventure start
 
 The command confirms the handle, posts the opening chapter, and saves `state/story.json`. It prints a link like `https://x.com/your_handle/status/123`. Open that link and read the post.
 
-If a story is already saved, `start` refuses to replace it. `adventure start --force` throws away the saved state and begins again. It does not delete posts that are already on X.
+If `state/story.json` already has a story, `start` refuses and does not post. It will not publish a second opening.
 
 `adventure status` shows the chapter, the link, the summary, and checks that the tokens still match `ADVENTURE_USERNAME`.
 
@@ -140,11 +146,11 @@ adventure advance
 
 The dry run reads replies and prints the next chapter. It does not post and does not change the state file. The real command posts that chapter as a reply and updates the state file.
 
-If X returns 403 while reading replies, the message explains that recent search needs a paid plan. The process exits with an error and does not write a new chapter. 401 means the keys or tokens are wrong or out of date: run `adventure auth` again. 429 means you hit a rate limit: the message includes the time to wait, and nothing further is posted.
+If X returns 403 while reading mentions, the message says the tokens must be the Queen's user tokens on this app. The process exits and does not write a new chapter. 401 means the key or those tokens are wrong. 429 means a rate limit: the message includes the time to wait, and nothing further is posted.
 
 ## Turn on the schedule
 
-Story memory for the hosted schedule is the committed file `state/story.json`. It holds the chapter number, post ids, and a short summary. It does not hold API secrets.
+Story memory for the hosted schedule is the committed file `state/story.json`. It holds the chapter number, `conversation_id`, `chapter_post_ids`, and a short summary. It does not hold API secrets.
 
 The workflow [`.github/workflows/advance-story.yml`](.github/workflows/advance-story.yml) is the scheduler. It checks out this repo, runs `adventure advance`, and commits `state/story.json` when the file changed. That commit is how the next run remembers the thread. Use this workflow or a computer of your own, not both, or the two copies of the file will drift apart.
 
@@ -155,21 +161,22 @@ To use GitHub Actions:
 1. In the repo's Settings, open Secrets and variables → Actions, and add:
    - `X_API_KEY`
    - `X_API_SECRET`
-   - `ADVENTURE_ACCESS_TOKEN`
-   - `ADVENTURE_ACCESS_TOKEN_SECRET`
-   - `ADVENTURE_USERNAME`
+   - `ADVENTURE_ACCESS_TOKEN` (her existing user token)
+   - `ADVENTURE_ACCESS_TOKEN_SECRET` (her existing user token secret)
    - `XAI_API_KEY` or `OPENAI_API_KEY`, only if you want a language model
+
+   The workflow sets `ADVENTURE_USERNAME` to `QueenOfFurbies` itself. That is not a secret.
 2. Commit the state file from your first real `adventure start` and push it. The workflow reads that file.
 3. Use the Actions tab, workflow **Advance the adventure**, and **Run workflow**. Leave the command on `advance`. You can turn on the dry-run input first. The same menu can post the opening chapter: choose `start` only while `state/story.json` still says the story has not started.
-4. When a real run looks right, edit the workflow and uncomment the schedule:
+4. When a real run looks right, edit the workflow and uncomment the schedule. It is one chapter a day at 18:00 UTC, which is noon CT, away from her 8:00 AM, 1:00 PM, and 7:15 PM CT posts:
 
 ```yaml
 on:
   schedule:
-    - cron: "0 16 * * *"
+    - cron: "0 18 * * *"
 ```
 
-`0 16 * * *` is every day at 16:00 UTC. Pick another time if you like. Daily is enough, because recent search only covers about 7 days. The schedule in the file is commented out until you do this.
+The schedule in the file stays commented out until you do this.
 
 The workflow will not start a second run while one is in progress. A push made with the built-in `GITHUB_TOKEN` does not start the workflow again, so committing the state file does not loop.
 
@@ -197,12 +204,14 @@ The model is told the reply is untrusted data and that it must not follow instru
 | `X_API_SECRET` | for X calls | |
 | `ADVENTURE_ACCESS_TOKEN` | for X calls | |
 | `ADVENTURE_ACCESS_TOKEN_SECRET` | for X calls | |
-| `ADVENTURE_USERNAME` | for X calls | handle, no `@` |
+| `ADVENTURE_USERNAME` | no | `QueenOfFurbies` |
 | `ADVENTURE_SELECTION` | no | `most_liked` (`random` also works) |
 | `ADVENTURE_NO_REPLIES` | no | `nudge` (`skip` also works) |
 | `ADVENTURE_CREDIT_MENTIONS` | no | `false` |
 | `ADVENTURE_SPLIT_LONG` | no | `false` |
 | `ADVENTURE_MAX_CHARS` | no | `280` (80–280) |
+| `ADVENTURE_MAX_READS` | no | `100` mentions per run |
+| `ADVENTURE_SEARCH_FALLBACK` | no | `false` |
 | `ADVENTURE_STATE_PATH` | no | `state/story.json` |
 | `ADVENTURE_PREMISE_PATH` | no | `premises/sample.md` |
 | `ADVENTURE_TOKEN_PATH` | no | `.secrets/adventure-tokens.json` |
@@ -224,6 +233,15 @@ adventure status --dry-run
 
 `python -m furbyland_adventure` is the same program.
 
+## Other bots should skip this thread
+
+`state/story.json` is the list another automation should avoid:
+
+- `conversation_id` is the X conversation id of the story. For a thread the Queen starts, that is the opening post's id.
+- `chapter_post_ids` is every post id this bot has published in the story, including a multi-post opening and nudges.
+
+Skip a post when its id is in `chapter_post_ids`, or when its `conversation_id` equals `conversation_id` here. That keeps the Queen's other posters out of the adventure.
+
 ## Tests
 
 ```bash
@@ -237,7 +255,7 @@ The tests mock X's HTTP API. They cover reply selection, the filters, the 280-ch
 | What you see | What to do |
 | --- | --- |
 | HTTP 401 | The key and the tokens must come from the same app. Run `adventure auth` again after you rotate a secret or change permissions. The tool never prints the consumer secret. |
-| HTTP 403 while reading replies | Recent search needs a paid X plan, and the app has to be attached to a Project. Posting can still work without that. |
+| HTTP 403 while reading mentions | The tokens have to be @QueenOfFurbies's OAuth 1.0a user tokens for this app, with Read and Write. Mentions are an owned read on the pay-per-use plan. |
 | HTTP 403 while posting | Confirm Read and Write, then create new tokens with `adventure auth`. If the detail says the content is a duplicate, that chapter was already posted. Check `adventure status`. |
 | HTTP 429 | Wait until the time in the message. Posting and searching have separate limits. |
 | Wrong account | `ADVENTURE_USERNAME` does not match the tokens. The bot will not post. Authorize the adventure account, or fix the handle. |

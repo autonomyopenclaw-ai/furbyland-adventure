@@ -13,12 +13,14 @@ _HANDLE = re.compile(r"[A-Za-z0-9_]{1,15}")
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
+# The adventure posts as the Queen. Override with ADVENTURE_USERNAME if needed.
+DEFAULT_USERNAME = "QueenOfFurbies"
+
 CREDENTIAL_NAMES = (
     "X_API_KEY",
     "X_API_SECRET",
     "ADVENTURE_ACCESS_TOKEN",
     "ADVENTURE_ACCESS_TOKEN_SECRET",
-    "ADVENTURE_USERNAME",
 )
 
 
@@ -28,7 +30,7 @@ class Settings:
     api_secret: str = ""
     access_token: str = ""
     access_token_secret: str = ""
-    username: str = ""
+    username: str = DEFAULT_USERNAME
     state_path: Path = Path("state/story.json")
     premise_path: Path = Path("premises/sample.md")
     token_path: Path = Path(".secrets/adventure-tokens.json")
@@ -46,6 +48,8 @@ class Settings:
     openai_base_url: str = "https://api.openai.com/v1"
     api_base: str = "https://api.x.com"
     random_seed: int | None = None
+    max_reads: int = 100
+    search_fallback: bool = False
 
     def missing_credentials(self) -> list[str]:
         values = {
@@ -53,7 +57,6 @@ class Settings:
             "X_API_SECRET": self.api_secret,
             "ADVENTURE_ACCESS_TOKEN": self.access_token,
             "ADVENTURE_ACCESS_TOKEN_SECRET": self.access_token_secret,
-            "ADVENTURE_USERNAME": self.username,
         }
         return [name for name in CREDENTIAL_NAMES if not values[name]]
 
@@ -65,7 +68,9 @@ class Settings:
                 + ", ".join(missing)
                 + ". Copy .env.example to .env, fill in the placeholders, and "
                 "export the file (`set -a && source .env && set +a`). "
-                "Run `adventure auth` to create the adventure account tokens. "
+                "ADVENTURE_ACCESS_TOKEN and ADVENTURE_ACCESS_TOKEN_SECRET are "
+                "@QueenOfFurbies's existing OAuth 1.0a user tokens from the shared "
+                "pay-per-use app. A new PIN login is not required. "
                 "The consumer secret is never printed."
             )
 
@@ -105,12 +110,15 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    username = os.environ.get("ADVENTURE_USERNAME", "").strip().lstrip("@")
-    if username and not _HANDLE.fullmatch(username):
+    username = os.environ.get("ADVENTURE_USERNAME", "").strip().lstrip("@") or DEFAULT_USERNAME
+    if not _HANDLE.fullmatch(username):
         raise ConfigError(
             "ADVENTURE_USERNAME must be the account handle, without @, "
             "using 1–15 letters, numbers, or underscores."
         )
+    max_reads = _int("ADVENTURE_MAX_READS", 100)
+    if max_reads < 5 or max_reads > 1000:
+        raise ConfigError("ADVENTURE_MAX_READS must be from 5 through 1000.")
     selection = _choice("ADVENTURE_SELECTION", "most_liked", {"most_liked", "random"})
     no_replies = _choice("ADVENTURE_NO_REPLIES", "nudge", {"nudge", "skip"})
     llm = _choice("ADVENTURE_LLM", "auto", {"auto", "xai", "openai", "none"})
@@ -151,6 +159,8 @@ def load_settings() -> Settings:
         openai_base_url=_base("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         api_base=_base("X_API_BASE", "https://api.x.com"),
         random_seed=seed,
+        max_reads=max_reads,
+        search_fallback=_bool("ADVENTURE_SEARCH_FALLBACK", False),
     )
 
 

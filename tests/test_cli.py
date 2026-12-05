@@ -4,6 +4,9 @@ from furbyland_adventure.cli import main
 from furbyland_adventure.state import StateStore, StoryState
 from furbyland_adventure.x_client import XClient
 
+from furbyland_adventure.textutil import extract_post_block_raw
+
+from tests.conftest import ROOT
 from tests.fakes import PREMISE, FakeResponse, FakeSession
 
 
@@ -13,6 +16,15 @@ def _creds(monkeypatch):
     monkeypatch.setenv("ADVENTURE_ACCESS_TOKEN", "token")
     monkeypatch.setenv("ADVENTURE_ACCESS_TOKEN_SECRET", "tokensecret")
     monkeypatch.setenv("ADVENTURE_USERNAME", "adventurer")
+
+
+def test_start_dry_run_prints_the_approved_opening_unchanged(capsys):
+    code = main(["start", "--dry-run", "--premise", str(ROOT / "premises" / "sample.md")])
+    assert code == 0
+    out = capsys.readouterr().out
+    opening = extract_post_block_raw((ROOT / "premises" / "sample.md").read_text(encoding="utf-8"))
+    assert opening in out
+    assert "What should happen next" not in out
 
 
 def test_start_dry_run_prints_the_premise_and_does_not_save(capsys, tmp_path):
@@ -30,7 +42,7 @@ def test_advance_without_credentials_fails_clearly(capsys):
     code = main(["advance", "--dry-run"])
     assert code == 2
     err = capsys.readouterr().err
-    assert "ADVENTURE_USERNAME" in err
+    assert "ADVENTURE_ACCESS_TOKEN" in err
     assert "Traceback" not in err
 
 
@@ -48,6 +60,7 @@ def test_status_dry_run_is_local(capsys):
     assert code == 0
     out = capsys.readouterr().out
     assert "not started" in out
+    assert "QueenOfFurbies" in out
     assert "skipped" in out
 
 
@@ -94,7 +107,7 @@ def test_cli_rate_limit_does_not_crash(monkeypatch, capsys, tmp_path):
         StoryState(chapter=1, current_post_id="100", thread_root_id="100", summary="Begun.")
     )
     session = FakeSession()
-    session.fail["search"] = FakeResponse(
+    session.fail["mentions"] = FakeResponse(
         429,
         {"title": "Too Many Requests"},
         headers={"x-rate-limit-reset": "1700000000"},

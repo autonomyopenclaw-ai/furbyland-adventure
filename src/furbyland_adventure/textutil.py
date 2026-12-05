@@ -84,11 +84,119 @@ def roll_summary(previous: str, addition: str, limit: int = 500) -> str:
 
 
 def extract_post_block(premise: str) -> str | None:
+    raw = extract_post_block_raw(premise)
+    if raw is None:
+        return None
+    block = clean_whitespace(raw)
+    return block or None
+
+
+def extract_post_block_raw(premise: str) -> str | None:
+    """Opening text with its line breaks kept.
+
+    Only the newline that sits directly against the post markers is removed,
+    so a premise can be posted verbatim.
+    """
     match = _POST_BLOCK.search(premise or "")
     if not match:
         return None
-    block = clean_whitespace(match.group(1))
-    return block or None
+    block = match.group(1).replace("\r\n", "\n").replace("\r", "\n")
+    if block.startswith("\n"):
+        block = block[1:]
+    if block.endswith("\n"):
+        block = block[:-1]
+    if not block.strip():
+        return None
+    return block
+
+
+_CHOICE_LABELED = re.compile(
+    r"(?:option\s+|choice\s+|i\s+(?:pick|choose|vote)\s+)?([ABCabc])\s*[).:\-]\s*(.*)"
+)
+_CHOICE_BARE = re.compile(
+    r"(?:option\s+|choice\s+|i\s+(?:pick|choose|vote)\s+)?([ABCabc])\s*[.!]?"
+)
+_CHAPTER_CHOICE = re.compile(r"^([ABCabc])\s*[).:\-]\s*(.+)$", re.MULTILINE)
+
+
+def parse_choice(text: str) -> str | None:
+    """Return A, B, or C when a reply is a letter, not a free-form idea."""
+    raw = clean_whitespace(text)
+    if not raw or len(raw) > 120:
+        return None
+    labeled = _CHOICE_LABELED.fullmatch(raw)
+    if labeled:
+        return labeled.group(1).upper()
+    bare = _CHOICE_BARE.fullmatch(raw)
+    if bare:
+        return bare.group(1).upper()
+    return None
+
+
+def is_choice_reply(text: str) -> bool:
+    return parse_choice(text) is not None
+
+
+def choice_from_chapter(chapter: str, letter: str) -> str | None:
+    for match in _CHAPTER_CHOICE.finditer(chapter or ""):
+        if match.group(1).upper() == letter.upper():
+            described = match.group(2).strip()
+            return described or None
+    return None
+
+
+def resolve_player_reply(suggestion: str, previous_chapter: str) -> tuple[str | None, str]:
+    """Map a letter to the choice the Queen offered, or keep a free-form idea.
+
+    Returns `(letter or None, idea to weave into the next chapter)`.
+    """
+    letter = parse_choice(suggestion)
+    if not letter:
+        return None, suggestion
+    described = choice_from_chapter(previous_chapter, letter)
+    if described:
+        return letter, described
+    labeled = _CHOICE_LABELED.fullmatch(clean_whitespace(suggestion))
+    if labeled and labeled.group(2).strip():
+        return letter, labeled.group(2).strip()
+    return letter, f"choice {letter}"
+
+
+def split_own_thread(text: str, limit: int) -> list[str]:
+    """Split a long opening into posts of at most `limit` characters.
+
+    A short text is returned unchanged, including its line breaks. Pieces of a
+    longer text are slices of the original, broken on a line or a space when
+    one is near the end of the window.
+    """
+    if limit < 20:
+        raise ValueError("limit too small")
+    if len(text) <= limit:
+        return [text] if text else ["The story pauses on the path. What next?"]
+    parts: list[str] = []
+    rest = text
+    while rest:
+        if len(rest) <= limit:
+            parts.append(rest)
+            break
+        window = rest[:limit]
+        cut = window.rfind("\n")
+        if cut < 40:
+            cut = window.rfind(" ")
+        if cut < 40:
+            cut = limit
+        piece = rest[:cut]
+        if piece.endswith("\n"):
+            piece = piece[:-1]
+        if not piece:
+            piece = rest[:limit]
+            rest = rest[limit:]
+        else:
+            rest = rest[len(piece) :]
+            if rest.startswith("\n"):
+                rest = rest[1:]
+        parts.append(piece)
+    return [part for part in parts if part]
 
 
 def premise_prose(premise: str) -> str:

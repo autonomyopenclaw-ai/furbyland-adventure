@@ -16,7 +16,10 @@ from furbyland_adventure.config import Settings
 from furbyland_adventure.errors import XApiError
 from furbyland_adventure.replies import Reply
 
-_MAX_PAGES = 5
+_MAX_PAGES = 10
+_TWEET_FIELDS = (
+    "id,text,author_id,created_at,public_metrics,conversation_id,referenced_tweets"
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,14 @@ class User:
     id: str
     username: str
     name: str
+
+
+@dataclass(frozen=True)
+class ReadResult:
+    replies: list[Reply]
+    posts_read: int
+    source: str
+    fallback_used: bool
 
 
 def redact(text: str, secrets: list[str]) -> str:
@@ -83,9 +94,27 @@ class XClient:
             raise XApiError("X accepted the post but did not return an id. Nothing was saved.")
         return str(data["id"])
 
-    def post_thread(self, segments: list[str], reply_to: str | None) -> list[str]:
+    def post_thread(
+        self,
+        segments: list[str],
+        reply_to: str | None,
+        allowed_reply_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Post a top-level update or a reply only to this account's own posts.
+
+        Pay-per-use X allows a reply when the account is the author or is
+        mentioned. This bot never replies to a player. `reply_to` is either
+        omitted (a new post) or one of `allowed_reply_ids` (a post we wrote).
+        Later parts of a self-thread reply to the part just posted.
+        """
         if not segments:
             raise XApiError("There is no text to post.")
+        allowed = set(allowed_reply_ids or [])
+        if reply_to is not None and reply_to not in allowed:
+            raise XApiError(
+                "Refusing to reply. This account only replies to its own posts, "
+                f"and {reply_to} is not one of them. Player replies are ideas, not targets."
+            )
         ids: list[str] = []
         parent = reply_to
         for segment in segments:
@@ -99,46 +128,107 @@ class XClient:
                     f"(ids: {', '.join(ids)}). The state file was not updated."
                 ) from exc
             ids.append(post_id)
+            allowed.add(post_id)
             parent = post_id
         return ids
 
-    def direct_replies(self, conversation_id: str, post_id: str, own_user_id: str) -> list[Reply]:
-        """Replies whose replied-to id is this chapter, excluding our own posts.
+    def read_story_replies(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        after: str,
+        own_user_id: str,
+        own_post_ids: set[str],
+        max_reads: int,
+        search_fallback: bool,
+    ) -> ReadResult:
+        """Read replies from the mentions timeline, optionally falling back to search.
 
-        Recent search only returns posts from about the last 7 days, and it
-        needs a paid X API plan. A 403 is reported by `_request`.
+        Mentions are owned reads. Replies to the Queen's posts mention her, so
+        they show up here. They are then kept only when they belong to this
+        story's conversation and were created after the latest chapter.
+        Recent search is more expensive and stays off unless `search_fallback`
+        is set and mentions produced nothing usable.
         """
-        query = f"conversation_id:{conversation_id} is:reply -is:retweet"
-        replies: list[Reply] = []
+        mention_posts, read_count = self._collect(
+            f"/2/users/{user_id}/mentions",
+            {
+                "tweet.fields": _TWEET_FIELDS,
+                "expansions": "author_id",
+                "user.fields": "id,username,name",
+            },
+            purpose="read mentions",
+            token_param="pagination_token",
+            max_reads=max_reads,
+        )
+        replies = _filter_story_replies(
+            mention_posts,
+            conversation_id=conversation_id,
+            after=after,
+            own_user_id=own_user_id,
+            own_post_ids=own_post_ids,
+        )
+        if replies or not search_fallback:
+            return ReadResult(replies, read_count, "mentions", False)
+        remaining = max_reads - read_count
+        if remaining < 5:
+            return ReadResult([], read_count, "mentions", False)
+        search_posts, search_read = self._collect(
+            "/2/tweets/search/recent",
+            {
+                "query": f"conversation_id:{conversation_id} is:reply -is:retweet",
+                "tweet.fields": _TWEET_FIELDS,
+                "expansions": "author_id",
+                "user.fields": "id,username,name",
+            },
+            purpose="read replies",
+            token_param="next_token",
+            max_reads=remaining,
+        )
+        replies = _filter_story_replies(
+            search_posts,
+            conversation_id=conversation_id,
+            after=after,
+            own_user_id=own_user_id,
+            own_post_ids=own_post_ids,
+        )
+        return ReadResult(replies, read_count + search_read, "search", True)
+
+    def _collect(
+        self,
+        path: str,
+        params: dict,
+        *,
+        purpose: str,
+        token_param: str,
+        max_reads: int,
+    ) -> tuple[list[Reply], int]:
+        found: list[Reply] = []
+        read_count = 0
         token: str | None = None
         seen_tokens: set[str] = set()
         for _ in range(_MAX_PAGES):
-            params = {
-                "query": query,
-                "max_results": 100,
-                "tweet.fields": (
-                    "id,text,author_id,created_at,public_metrics,"
-                    "conversation_id,referenced_tweets"
-                ),
-                "expansions": "author_id",
-                "user.fields": "id,username,name",
-            }
+            remaining = max_reads - read_count
+            if remaining < 5:
+                break
+            page_params = dict(params)
+            page_params["max_results"] = min(100, remaining)
             if token:
-                params["next_token"] = token
-            payload = self._request(
-                "GET",
-                "/2/tweets/search/recent",
-                params=params,
-                purpose="read replies",
-            )
-            replies.extend(_replies_from_page(payload, post_id, own_user_id))
-            meta = payload.get("meta") if isinstance(payload, dict) else None
+                page_params[token_param] = token
+            payload = self._request("GET", path, params=page_params, purpose=purpose)
+            page = _replies_from_page(payload)
+            found.extend(page)
+            read_count += len(payload.get("data") or [])
+            if read_count >= max_reads:
+                break
+            meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
             next_token = meta.get("next_token") if isinstance(meta, dict) else None
-            if not next_token or next_token in seen_tokens:
+            if not next_token or str(next_token) in seen_tokens:
                 break
             seen_tokens.add(str(next_token))
             token = str(next_token)
-        return replies
+        return found, read_count
 
     def _request(self, method: str, path: str, purpose: str, **kwargs: object) -> dict:
         url = f"{self.api_base}{path}"
@@ -197,12 +287,19 @@ class XClient:
                 "This text was already posted. Run `adventure status` and "
                 "do not post the same chapter again."
             )
+        elif purpose == "read mentions":
+            extra = (
+                "Reading replies uses GET /2/users/:id/mentions, an owned read on "
+                "the pay-per-use plan. Confirm ADVENTURE_ACCESS_TOKEN and "
+                "ADVENTURE_ACCESS_TOKEN_SECRET are @QueenOfFurbies's existing "
+                "OAuth 1.0a user tokens from this app, with Read and Write."
+            )
         elif purpose == "read replies":
             extra = (
-                "Reading replies uses recent search, which needs a paid X API plan. "
-                "The Free plan can post but cannot list replies. In the developer "
-                "portal, attach this app to a Project and enable pay-per-use credits "
-                "or a Basic or Pro plan, then run `adventure advance` again."
+                "Recent search is only the fallback (ADVENTURE_SEARCH_FALLBACK) "
+                "and costs more per post than mentions. Leave it off unless mentions "
+                "are empty and you accept that cost. The app still needs the Queen's "
+                "user tokens on the pay-per-use plan."
             )
         else:
             extra = (
@@ -231,7 +328,7 @@ class XClient:
         return redact(text, self.secrets)[:300]
 
 
-def _replies_from_page(payload: dict, post_id: str, own_user_id: str) -> list[Reply]:
+def _replies_from_page(payload: dict) -> list[Reply]:
     users = {}
     includes = payload.get("includes") if isinstance(payload, dict) else None
     if isinstance(includes, dict):
@@ -243,11 +340,6 @@ def _replies_from_page(payload: dict, post_id: str, own_user_id: str) -> list[Re
         if not isinstance(item, dict):
             continue
         author_id = str(item.get("author_id") or "")
-        if author_id and author_id == str(own_user_id):
-            continue
-        replied_to = _replied_to_id(item)
-        if replied_to != post_id:
-            continue
         metrics = item.get("public_metrics") if isinstance(item.get("public_metrics"), dict) else {}
         user = users.get(author_id, {})
         try:
@@ -263,10 +355,49 @@ def _replies_from_page(payload: dict, post_id: str, own_user_id: str) -> list[Re
                 display_name=str(user.get("name") or "reader"),
                 created_at=str(item.get("created_at") or ""),
                 like_count=likes,
-                replied_to_id=replied_to,
+                replied_to_id=_replied_to_id(item),
+                conversation_id=str(item.get("conversation_id") or ""),
             )
         )
     return found
+
+
+def _filter_story_replies(
+    replies: list[Reply],
+    *,
+    conversation_id: str,
+    after: str,
+    own_user_id: str,
+    own_post_ids: set[str],
+) -> list[Reply]:
+    cutoff = _parse_time(after)
+    kept: list[Reply] = []
+    for reply in replies:
+        if reply.author_id and reply.author_id == str(own_user_id):
+            continue
+        if reply.id in own_post_ids:
+            continue
+        if reply.conversation_id != conversation_id:
+            continue
+        if cutoff is not None:
+            created = _parse_time(reply.created_at)
+            if created is None or created <= cutoff:
+                continue
+        kept.append(reply)
+    return kept
+
+
+def _parse_time(value: str) -> datetime | None:
+    if not value:
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _replied_to_id(item: dict) -> str | None:

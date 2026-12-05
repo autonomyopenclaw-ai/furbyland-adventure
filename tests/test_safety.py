@@ -14,6 +14,9 @@ from furbyland_adventure.safety import rejection_reason
         "The classic orchard looks kind",
         "Take the Essex road and wave",
         "no",
+        "A",
+        "B)",
+        "I choose C",
         "see the map at https://example.com/story and then go left",
     ],
 )

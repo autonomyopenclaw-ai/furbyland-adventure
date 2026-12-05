@@ -47,11 +47,6 @@ def build_parser() -> argparse.ArgumentParser:
     start = sub.add_parser("start", help="Post the opening chapter from a premise file.")
     start.add_argument("--premise", help="Premise file. Defaults to ADVENTURE_PREMISE_PATH.")
     start.add_argument("--dry-run", action="store_true", help="Print the chapter. Do not post.")
-    start.add_argument(
-        "--force",
-        action="store_true",
-        help="Replace an existing story in the state file.",
-    )
     start.set_defaults(func=cmd_start)
 
     advance = sub.add_parser("advance", help="Read replies and post the next chapter.")
@@ -82,7 +77,6 @@ def cmd_start(args: argparse.Namespace) -> int:
     result = Adventure(settings, client, writer, store).start(
         premise,
         dry_run=args.dry_run,
-        force=args.force,
     )
     _print_result(result)
     return 0

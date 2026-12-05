@@ -65,9 +65,9 @@ def test_users_me_401_names_the_fix_and_hides_secrets():
     assert "[redacted]" in message
 
 
-def test_search_403_explains_the_paid_plan():
+def test_mentions_403_explains_the_queen_tokens():
     session = FakeSession()
-    session.fail["search"] = FakeResponse(
+    session.fail["mentions"] = FakeResponse(
         403,
         {
             "title": "Forbidden",
@@ -76,23 +76,39 @@ def test_search_403_explains_the_paid_plan():
     )
     client = XClient(session)
     with pytest.raises(XApiError) as caught:
-        client.direct_replies("100", "100", "42")
+        client.read_story_replies(
+            user_id="42",
+            conversation_id="100",
+            after="",
+            own_user_id="42",
+            own_post_ids=set(),
+            max_reads=100,
+            search_fallback=False,
+        )
     message = str(caught.value)
     assert caught.value.status_code == 403
-    assert "paid" in message.lower()
-    assert "recent search" in message.lower()
+    assert "mentions" in message.lower()
+    assert "QueenOfFurbies" in message
 
 
 def test_rate_limit_includes_the_reset_time():
     session = FakeSession()
-    session.fail["search"] = FakeResponse(
+    session.fail["mentions"] = FakeResponse(
         429,
         {"title": "Too Many Requests"},
         headers={"x-rate-limit-reset": "1700000000"},
     )
     client = XClient(session)
     with pytest.raises(XApiError) as caught:
-        client.direct_replies("100", "100", "42")
+        client.read_story_replies(
+            user_id="42",
+            conversation_id="100",
+            after="",
+            own_user_id="42",
+            own_post_ids=set(),
+            max_reads=100,
+            search_fallback=False,
+        )
     message = str(caught.value)
     assert caught.value.status_code == 429
     assert "1700000000" in message
@@ -121,6 +137,15 @@ def test_client_refuses_a_chapter_over_280_without_calling_x():
     with pytest.raises(XApiError):
         client.post_tweet("a" * 281, None)
     assert session.calls == []
+
+
+def test_refuses_to_reply_to_a_player():
+    session = FakeSession()
+    client = XClient(session)
+    with pytest.raises(XApiError) as caught:
+        client.post_thread(["The Queen waits. What next?"], "999", {"1001"})
+    assert "own posts" in str(caught.value).lower()
+    assert session.posted_texts() == []
 
 
 def test_reply_post_targets_the_chapter():
