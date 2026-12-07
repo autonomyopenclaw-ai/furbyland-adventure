@@ -98,7 +98,8 @@ class Adventure:
                 poll_minutes=self.settings.poll_minutes if poll_options else 0,
                 message=(
                     "Dry run: nothing will be posted and the state file will not change.\n"
-                    f"Writer: {source}."
+                    f"Writer: {source}.\n"
+                    f"{self._progress(1)}."
                 ),
             )
         me = require_user(self._client(), self.settings.username)
@@ -150,6 +151,16 @@ class Adventure:
 
     def advance(self, *, dry_run: bool) -> RunResult:
         state = self.store.load()
+        if state.status == "finished":
+            return RunResult(
+                action="finished",
+                dry_run=dry_run,
+                chapter=state.chapter,
+                message=(
+                    f"The story is finished ({self._progress(state.chapter)}). "
+                    "No further chapter will be posted."
+                ),
+            )
         conversation_id = state.conversation_id or state.thread_root_id
         if state.chapter < 1 or not state.current_post_id or not conversation_id:
             raise ConfigError(
@@ -199,6 +210,15 @@ class Adventure:
         _letter, resolved_idea = resolve_player_reply(chosen.text, previous)
         allow_handle = safe_handle(chosen.username) if self.settings.credit_mentions else None
         credit = credit_phrase(resolved_idea, chosen.username, allow_handle is not None)
+        if self._is_finale(state.chapter + 1):
+            return self._publish_finale(
+                state,
+                dry_run=dry_run,
+                me=me,
+                ours=ours,
+                winning=resolved_idea,
+                note=f"reply {chosen.id}",
+            )
         draft = self.writer.next_chapter(
             summary=state.summary,
             chapter_number=state.chapter + 1,
@@ -207,6 +227,7 @@ class Adventure:
             max_chars=self.settings.max_chars,
             allow_mentions=allow_handle is not None,
             previous_chapter=previous,
+            total_chapters=self.settings.total_chapters,
         )
         segments = finalize_chapter(
             draft.text,
@@ -224,6 +245,7 @@ class Adventure:
                 max_chars=self.settings.max_chars,
                 allow_mentions=allow_handle is not None,
                 previous_chapter=previous,
+                total_chapters=self.settings.total_chapters,
             )
             segments = finalize_chapter(
                 draft.text,
@@ -252,7 +274,8 @@ class Adventure:
                     "Dry run: nothing will be posted and the state file will not change.\n"
                     f"{read_note} Usable replies: {len(kept)}. {ignored_note}"
                     f"Would continue from {choice}.\n"
-                    f"Writer: {draft.source}."
+                    f"Writer: {draft.source}.\n"
+                    f"{self._progress(new_chapter)}."
                 ),
             )
         ids, _poll_id = self._client().post_thread(
@@ -366,6 +389,108 @@ class Adventure:
             ),
         )
 
+    def _publish_finale(
+        self,
+        state: StoryState,
+        *,
+        dry_run: bool,
+        me,
+        ours: set[str],
+        winning: str,
+        note: str,
+    ) -> RunResult:
+        next_number = state.chapter + 1
+        draft = self.writer.finale(
+            winning_choice=winning,
+            summary=state.summary,
+            chapter_number=next_number,
+            total_chapters=self.settings.total_chapters,
+            max_chars=self.settings.max_chars,
+        )
+        if not _finale_ok(draft.text, winning, self.settings.max_chars):
+            draft = self.template.finale(
+                winning_choice=winning,
+                summary=state.summary,
+                chapter_number=next_number,
+                total_chapters=self.settings.total_chapters,
+                max_chars=self.settings.max_chars,
+            )
+        progress = self._progress(next_number)
+        if dry_run:
+            return RunResult(
+                action="finale",
+                dry_run=True,
+                posts=[draft.text],
+                chapter=next_number,
+                username=me.username,
+                message=(
+                    "Dry run: nothing will be posted and the state file will not change.\n"
+                    f"Would post the finale, {progress}, from {note}.\n"
+                    f"Writer: {draft.source}."
+                ),
+            )
+        if state.chapters:
+            state.chapters[-1].winning_option = winning
+        ids, poll_id = self._client().post_thread(
+            [draft.text],
+            reply_to=state.current_post_id,
+            allowed_reply_ids=ours,
+            poll=None,
+        )
+        if poll_id:
+            raise ConfigError("The finale was posted with a poll. Refusing to save that as the ending.")
+        created_at = self._iso()
+        state.chapter = next_number
+        state.current_post_id = ids[-1]
+        state.current_poll_id = None
+        state.current_poll_options = []
+        state.status = "finished"
+        state.finished_at = created_at
+        state.summary = roll_summary(state.summary, draft.summary)
+        state.nudged_chapter = None
+        state.last_nudge_post_id = None
+        state.username = me.username
+        state.updated_at = created_at
+        for post_id in ids:
+            if post_id not in state.chapter_post_ids:
+                state.chapter_post_ids.append(post_id)
+        state.chapters.append(
+            ChapterRecord(
+                number=next_number,
+                post_ids=ids,
+                text=draft.text,
+                created_at=created_at,
+                idea=winning,
+                poll_options=[],
+            )
+        )
+        self.store.save(state)
+        return RunResult(
+            action="finale",
+            dry_run=False,
+            posts=[draft.text],
+            post_ids=ids,
+            chapter=next_number,
+            username=me.username,
+            message=(
+                f"Posted the finale, {progress}, as @{me.username}. "
+                "The story is finished. "
+                f"State saved to {self.settings.state_path}."
+            ),
+        )
+
+    def _is_finale(self, next_chapter: int) -> bool:
+        total = self.settings.total_chapters
+        return total > 0 and next_chapter >= total
+
+    def _progress(self, chapter: int) -> str:
+        total = self.settings.total_chapters
+        if total and chapter:
+            return f"chapter {chapter} of {total}"
+        if chapter:
+            return f"chapter {chapter}"
+        return "not started"
+
     def _opening_segments(self, premise: str) -> tuple[list[str], str, str, tuple[str, ...]]:
         raw = extract_post_block_raw(premise)
         options: tuple[str, ...] = ()
@@ -409,6 +534,15 @@ class Adventure:
             )
         previous = state.chapters[-1].text if state.chapters else ""
         credit = credit_phrase(label, "", False)
+        if self._is_finale(state.chapter + 1):
+            return self._publish_finale(
+                state,
+                dry_run=dry_run,
+                me=me,
+                ours=ours,
+                winning=label,
+                note=f"poll option ({how})",
+            )
         draft = self.writer.next_chapter(
             summary=state.summary,
             chapter_number=state.chapter + 1,
@@ -418,6 +552,7 @@ class Adventure:
             allow_mentions=False,
             previous_chapter=previous,
             voting="poll",
+            total_chapters=self.settings.total_chapters,
         )
         options = draft.poll_options
         if not options or lists_lettered_choices(draft.text) or not poll_fits(draft.text, options, self.settings.max_chars):
@@ -430,6 +565,7 @@ class Adventure:
                 allow_mentions=False,
                 previous_chapter=previous,
                 voting="poll",
+                total_chapters=self.settings.total_chapters,
             )
             options = draft.poll_options
         self._require_poll_chapter(draft.text, options)
@@ -449,7 +585,8 @@ class Adventure:
                 message=(
                     "Dry run: nothing will be posted and the state file will not change.\n"
                     f"Would continue from {choice}.\n"
-                    f"Writer: {draft.source}."
+                    f"Writer: {draft.source}.\n"
+                    f"{self._progress(state.chapter + 1)}."
                 ),
             )
         ids, poll_id = self._client().post_thread(
@@ -622,6 +759,18 @@ def finalize_chapter(
     return fit_posts(cleaned, max_chars, split)
 
 
+def _finale_ok(text: str, winning: str, max_chars: int) -> bool:
+    lowered = text.lower()
+    if len(text) > max_chars or len(text) > 280:
+        return False
+    if "golden nugget" not in lowered or "thank" not in lowered:
+        return False
+    if lists_lettered_choices(text):
+        return False
+    short = excerpt(winning, 12).lower()
+    return winning.lower() in lowered or (len(short) >= 4 and short in lowered)
+
+
 def _chapter_ok(segments: list[str], idea: str, allow_handle: str | None) -> bool:
     text = "\n".join(segments)
     if not idea_in_text(text, idea):
@@ -634,10 +783,14 @@ def _chapter_ok(segments: list[str], idea: str, allow_handle: str | None) -> boo
 
 
 def render_status(settings: Settings, state: StoryState) -> str:
-    if state.chapter:
+    if state.chapter and settings.total_chapters:
+        chapter_line = f"chapter {state.chapter} of {settings.total_chapters}"
+    elif state.chapter:
         chapter_line = f"Chapter: {state.chapter}"
     else:
         chapter_line = "Chapter: not started"
+    if state.status == "finished":
+        chapter_line = f"{chapter_line} (story finished)"
     if settings.username:
         expected = f"Expected account: @{settings.username}"
     else:
@@ -674,6 +827,8 @@ def render_status(settings: Settings, state: StoryState) -> str:
             lines.append(f"Latest chapter id: {state.current_post_id}")
     if state.thread_root_id and state.thread_root_id != state.current_post_id:
         lines.append(f"Thread root id: {state.thread_root_id}")
+    if state.status == "finished" and state.finished_at:
+        lines.append(f"Finished at: {state.finished_at}")
     if state.summary:
         lines.append(f"Summary: {state.summary}")
     if state.chapter and state.nudged_chapter == state.chapter:

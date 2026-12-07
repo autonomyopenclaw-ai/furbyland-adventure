@@ -12,5 +12,7 @@
   "nudged_chapter": null,
   "last_nudge_post_id": null,
   "username": null,
-  "updated_at": null
+  "updated_at": null,
+  "status": "",
+  "finished_at": null
 }
