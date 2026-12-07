@@ -68,6 +68,8 @@ class StoryState:
     last_nudge_post_id: str | None = None
     username: str | None = None
     updated_at: str | None = None
+    status: str = ""
+    finished_at: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -85,6 +87,8 @@ class StoryState:
             "last_nudge_post_id": self.last_nudge_post_id,
             "username": self.username,
             "updated_at": self.updated_at,
+            "status": self.status,
+            "finished_at": self.finished_at,
         }
 
     @classmethod
@@ -121,6 +125,8 @@ class StoryState:
             last_nudge_post_id=_optional_str(raw.get("last_nudge_post_id")),
             username=_optional_str(raw.get("username")),
             updated_at=_optional_str(raw.get("updated_at")),
+            status=_status(raw.get("status")),
+            finished_at=_optional_str(raw.get("finished_at")),
         )
 
 
@@ -186,6 +192,15 @@ def _optional_str(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _status(value: object) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip().lower()
+    if text in {"", "in_progress", "finished"}:
+        return text
+    return ""
 
 
 def _optional_int(value: object) -> int | None:

@@ -7,6 +7,23 @@ from furbyland_adventure.dotenv import load_dotenv
 from furbyland_adventure.errors import ConfigError
 
 
+def test_total_chapters_allows_unlimited_and_a_bounded_length(monkeypatch):
+    assert load_settings().total_chapters == 0
+    monkeypatch.setenv("ADVENTURE_TOTAL_CHAPTERS", "5")
+    assert load_settings().total_chapters == 5
+    monkeypatch.setenv("ADVENTURE_TOTAL_CHAPTERS", "3")
+    assert load_settings().total_chapters == 3
+    monkeypatch.setenv("ADVENTURE_TOTAL_CHAPTERS", "50")
+    assert load_settings().total_chapters == 50
+
+
+@pytest.mark.parametrize("raw", ["1", "2", "51", "-1"])
+def test_total_chapters_rejects_out_of_range(monkeypatch, raw):
+    monkeypatch.setenv("ADVENTURE_TOTAL_CHAPTERS", raw)
+    with pytest.raises(ConfigError):
+        load_settings()
+
+
 def test_username_defaults_to_the_queen():
     settings = load_settings()
     assert settings.username == "QueenOfFurbies"

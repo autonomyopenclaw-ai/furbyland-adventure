@@ -53,6 +53,7 @@ class Settings:
     voting: str = "poll"
     poll_minutes: int = 1440
     no_votes: str = "random"
+    total_chapters: int = 0
 
     def missing_credentials(self) -> list[str]:
         values = {
@@ -127,6 +128,12 @@ def load_settings() -> Settings:
     if poll_minutes < 5 or poll_minutes > 10080:
         raise ConfigError("ADVENTURE_POLL_MINUTES must be from 5 through 10080.")
     no_votes = _choice("ADVENTURE_NO_VOTES", "random", {"random", "nudge"})
+    total_chapters = _int("ADVENTURE_TOTAL_CHAPTERS", 0)
+    if total_chapters != 0 and not 3 <= total_chapters <= 50:
+        raise ConfigError(
+            "ADVENTURE_TOTAL_CHAPTERS must be 0 for an open-ended story, "
+            "or a length from 3 through 50. The opening counts as chapter 1."
+        )
     selection = _choice("ADVENTURE_SELECTION", "most_liked", {"most_liked", "random"})
     no_replies = _choice("ADVENTURE_NO_REPLIES", "nudge", {"nudge", "skip"})
     llm = _choice("ADVENTURE_LLM", "auto", {"auto", "xai", "openai", "none"})
@@ -172,6 +179,7 @@ def load_settings() -> Settings:
         voting=voting,
         poll_minutes=poll_minutes,
         no_votes=no_votes,
+        total_chapters=total_chapters,
     )
 
 

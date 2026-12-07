@@ -123,6 +123,10 @@ If the authorize URL does not load, the older host still serves the same API. Se
 
 The poll id, options, and winning option are stored in `state/story.json`.
 
+## A set length and a finale
+
+`ADVENTURE_TOTAL_CHAPTERS` is the length of the story. `0` means it continues until you stop it. Any other value must be from 3 through 50, and the opening counts as chapter 1. Chapters before the last one build toward the Golden Nugget. The last chapter is a finale: the Queen recovers the nugget, the mystery is explained, and she thanks her subjects. That post has no poll. After it, `adventure advance` prints that the story is finished and does nothing. `adventure reset --yes` still clears the story so you can start again. `adventure status` shows `chapter X of N` when a length is set. An older `state/story.json` that has no `status` field still loads.
+
 ## Reset
 
 The live posts stay up until you delete them. This clears the saved story and, with `--delete-post`, deletes those posts. It checks `GET /2/users/me` first and will not run without `--yes`.
