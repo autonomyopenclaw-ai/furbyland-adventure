@@ -86,7 +86,7 @@ def test_closed_poll_takes_the_most_votes_and_replies_to_her_post(tmp_path):
     _close(session, "1001", [1, 9, 3])
     result = adventure.advance(dry_run=False)
     posted = result.posts[0]
-    assert "Question the royal guards" in posted
+    assert "question the royal guards" in posted.lower()
     assert "Vote below" in posted
     assert "A)" not in posted
     body = [call for call in session.calls if call[0] == "POST"][-1][2]["json"]

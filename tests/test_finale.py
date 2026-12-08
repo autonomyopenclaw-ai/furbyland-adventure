@@ -68,7 +68,10 @@ def test_finale_has_no_poll_and_later_advance_is_a_no_op(tmp_path):
     assert len(body["text"]) <= 280
     assert "Golden Nugget" in body["text"]
     assert "thank" in body["text"].lower()
-    assert "Ask the court" in body["text"]
+    winner = store.load().chapters[1].winning_option or ""
+    assert winner
+    assert winner in body["text"]
+    assert "Press onward" not in winner
     assert len(session.posted_texts()) == before + 1
     state = store.load()
     assert state.status == "finished"

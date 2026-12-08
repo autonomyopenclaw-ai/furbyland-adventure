@@ -11,6 +11,14 @@ import requests
 from furbyland_adventure.config import Settings
 from furbyland_adventure.errors import ConfigError
 from furbyland_adventure.safety import rejection_reason
+from furbyland_adventure.options import (
+    choose_poll_options,
+    first_person,
+    is_banned_option,
+    narrate_choice,
+    normalize_option,
+    option_key,
+)
 from furbyland_adventure.polls import (
     fit_poll_option,
     lists_lettered_choices,
@@ -73,6 +81,7 @@ class TemplateWriter:
         previous_chapter: str = "",
         voting: str = "replies",
         total_chapters: int = 0,
+        offered_options: list[str] | None = None,
     ) -> Draft:
         source = suggestion
         if rejection_reason(source):
@@ -85,11 +94,17 @@ class TemplateWriter:
                 who = f"@{handle}"
         phase = story_pace(chapter_number, total_chapters)
         if voting == "poll":
-            text, options = queen_poll_chapter(idea, who, max_chars, phase=phase)
+            text, options = queen_poll_chapter(
+                idea,
+                who,
+                max_chars,
+                phase=phase,
+                offered=offered_options or [],
+            )
         else:
             text = queen_chapter(idea, who, max_chars, phase=phase)
             options = ()
-        updated = roll_summary(summary, f"The Queen followed {excerpt(idea, 80)}.")
+        updated = roll_summary(summary, narrate_choice(idea))
         return Draft(text=text, summary=updated, source=self.source, poll_options=options)
 
     def finale(
@@ -164,6 +179,7 @@ class LLMWriter:
         previous_chapter: str = "",
         voting: str = "replies",
         total_chapters: int = 0,
+        offered_options: list[str] | None = None,
     ) -> Draft:
         mention_rule = (
             f"You may mention only @{credit.split()[0].lstrip('@')}."
@@ -176,6 +192,13 @@ class LLMWriter:
                 "Do not list A, B, or C in the chapter. End the chapter with this line: "
                 "What shall your Queen do? Vote below! "
                 "Also return 2 to 4 poll options, each at most 25 characters. "
+                "Every option must be a concrete action in this scene, such as "
+                "'Bribe the gnome with cake' or 'Climb the crystal tree'. "
+                "Never use filler such as Press onward, Continue, Keep going, "
+                "Go forward, Carry on, Push ahead, or Wait and see. "
+                "Do not repeat an option already offered, even with different capitalization. "
+                "Within this poll, do not reuse a verb with the same object. "
+                "Narrate the winning choice in a natural sentence. Do not paste it twice. "
                 "The chapter text plus the lengths of the options must be at most "
                 f"{max_chars} characters. "
                 'Reply with JSON only: {"chapter": "...", "summary": "...", "options": ["...", "..."]}.'
@@ -205,7 +228,9 @@ class LLMWriter:
             "<<<\n"
             f"{suggestion}\n"
             ">>>\n\n"
-            f"Write chapter {chapter_number} in the Queen's voice."
+            f"Write chapter {chapter_number} in the Queen's voice.\n\n"
+            "Options already offered in this story. Do not repeat them:\n"
+            f"{_offered_for_prompt(offered_options)}"
         )
         return self._draft_or_fallback(
             system,
@@ -220,9 +245,11 @@ class LLMWriter:
                 previous_chapter=previous_chapter,
                 voting=voting,
                 total_chapters=total_chapters,
+                offered_options=offered_options,
             ),
             summary_hint=summary,
             poll_mode=voting == "poll",
+            offered_options=offered_options or [],
         )
 
     def finale(
@@ -282,6 +309,7 @@ class LLMWriter:
         summary_hint: str,
         poll_mode: bool = False,
         finale_mode: bool = False,
+        offered_options: list[str] | None = None,
     ) -> Draft:
         try:
             raw = self._complete(system, user)
@@ -303,6 +331,8 @@ class LLMWriter:
                     raise ValueError("the model did not end with Vote below")
                 if not poll_fits(chapter, poll_options):
                     raise ValueError("the chapter plus poll is over 280 characters")
+                if not _options_are_fresh(poll_options, offered_options or []):
+                    raise ValueError("poll options are generic, repeated, or near-duplicates")
             elif not has_choice_menu(chapter):
                 raise ValueError("the model did not end with lettered choices")
             summary = summary or roll_summary(summary_hint, excerpt(chapter, 240))
@@ -319,7 +349,12 @@ class LLMWriter:
                 "A template chapter was written instead."
             )
             draft = fallback()
-            return Draft(text=draft.text, summary=draft.summary, source="template")
+            return Draft(
+                text=draft.text,
+                summary=draft.summary,
+                source="template",
+                poll_options=draft.poll_options,
+            )
 
     def _complete(self, system: str, user: str) -> str:
         body = {
@@ -434,38 +469,63 @@ def _pace_instruction(chapter_number: int, total: int) -> str:
     return line
 
 
+def _options_are_fresh(options: tuple[str, ...] | list[str], offered: list[str]) -> bool:
+    used_text = {normalize_option(item) for item in offered}
+    used_keys = {option_key(item) for item in offered}
+    used_keys.discard(("", ""))
+    local_text: set[str] = set()
+    local_keys: set[tuple[str, str]] = set()
+    for label in options:
+        if is_banned_option(label):
+            return False
+        norm = normalize_option(label)
+        key = option_key(label)
+        if not key[0] or not key[1]:
+            return False
+        if norm in used_text or norm in local_text or key in used_keys or key in local_keys:
+            return False
+        local_text.add(norm)
+        local_keys.add(key)
+    return True
+
+
+def _offered_for_prompt(offered: list[str] | None) -> str:
+    if not offered:
+        return "(none yet)"
+    return "\n".join(f"- {item}" for item in offered)
+
+
 def queen_poll_chapter(
     idea: str,
     attribution: str,
     max_chars: int,
     phase: str = "ongoing",
+    offered: list[str] | None = None,
 ) -> tuple[str, tuple[str, ...]]:
-    """Queen's next beat, with the choices on the poll instead of in the text."""
-    options = ("Press onward", "Ask the court", "Try a new path")
+    """Queen's next beat. The poll holds new actions; the text does not paste them twice."""
+    options = choose_poll_options(offered or [], phase, 3)
+    action = first_person(excerpt(idea, 40))
     footers = ("What shall your Queen do? Vote below!", "Vote below!")
     if phase == "closing":
         leads = (
-            'I am close to finding the Golden Nugget. I take up "{short}".',
-            'The Golden Nugget is nearly in my hands. I take up "{short}".',
+            f"I am close to finding the Golden Nugget. I {action}.",
+            f"The Golden Nugget is nearly in reach. I {action}.",
         )
     elif phase == "rising":
         leads = (
-            'The trail is closing in. I take up "{short}".',
-            'Rising toward the throne, I take up "{short}".',
+            f"The trail is closing in. I {action}.",
+            f"The court draws nearer the prize. I {action}.",
         )
     else:
-        leads = ('I take up "{short}", as {who} asked.',)
+        leads = (f"I {action}, as {attribution} asked.",)
     for footer in footers:
         for lead in leads:
-            for length in (50, 32, 20, 12, 8):
-                short = excerpt(idea, length)
-                opening = lead.format(short=short, who=attribution)
-                text = f"{opening}\n\n{footer}"
-                if lists_lettered_choices(text):
-                    continue
-                if poll_fits(text, options, max_chars) and "vote below" in text.lower():
-                    return text, options
-    text = f'I take up "{excerpt(idea, 8)}".\n\nVote below!'
+            text = f"{lead}\n\n{footer}"
+            if lists_lettered_choices(text):
+                continue
+            if poll_fits(text, options, max_chars) and "vote below" in text.lower():
+                return text, options
+    text = f"I {first_person(excerpt(idea, 24))}.\n\nVote below!"
     return text, options
 
 

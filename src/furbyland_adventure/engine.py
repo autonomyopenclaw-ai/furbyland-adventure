@@ -119,6 +119,7 @@ class Adventure:
             chapter_post_ids=list(ids),
             current_poll_id=poll_id,
             current_poll_options=list(poll_options),
+            offered_options=list(poll_options),
             summary=summary,
             chapters=[
                 ChapterRecord(
@@ -228,6 +229,7 @@ class Adventure:
             allow_mentions=allow_handle is not None,
             previous_chapter=previous,
             total_chapters=self.settings.total_chapters,
+            offered_options=list(state.offered_options),
         )
         segments = finalize_chapter(
             draft.text,
@@ -246,6 +248,7 @@ class Adventure:
                 allow_mentions=allow_handle is not None,
                 previous_chapter=previous,
                 total_chapters=self.settings.total_chapters,
+                offered_options=list(state.offered_options),
             )
             segments = finalize_chapter(
                 draft.text,
@@ -553,6 +556,7 @@ class Adventure:
             previous_chapter=previous,
             voting="poll",
             total_chapters=self.settings.total_chapters,
+            offered_options=list(state.offered_options),
         )
         options = draft.poll_options
         if not options or lists_lettered_choices(draft.text) or not poll_fits(draft.text, options, self.settings.max_chars):
@@ -566,6 +570,7 @@ class Adventure:
                 previous_chapter=previous,
                 voting="poll",
                 total_chapters=self.settings.total_chapters,
+                offered_options=list(state.offered_options),
             )
             options = draft.poll_options
         self._require_poll_chapter(draft.text, options)
@@ -600,6 +605,9 @@ class Adventure:
         state.current_post_id = ids[-1]
         state.current_poll_id = poll_id
         state.current_poll_options = list(options)
+        for option in options:
+            if option not in state.offered_options:
+                state.offered_options.append(option)
         for post_id in ids:
             if post_id not in state.chapter_post_ids:
                 state.chapter_post_ids.append(post_id)

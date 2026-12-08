@@ -62,6 +62,7 @@ class StoryState:
     chapter_post_ids: list[str] = field(default_factory=list)
     current_poll_id: str | None = None
     current_poll_options: list[str] = field(default_factory=list)
+    offered_options: list[str] = field(default_factory=list)
     summary: str = ""
     chapters: list[ChapterRecord] = field(default_factory=list)
     nudged_chapter: int | None = None
@@ -81,6 +82,7 @@ class StoryState:
             "chapter_post_ids": list(self.chapter_post_ids),
             "current_poll_id": self.current_poll_id,
             "current_poll_options": list(self.current_poll_options),
+            "offered_options": list(self.offered_options),
             "summary": self.summary,
             "chapters": [chapter.to_dict() for chapter in self.chapters],
             "nudged_chapter": self.nudged_chapter,
@@ -119,6 +121,7 @@ class StoryState:
             current_poll_options=[
                 str(item) for item in raw.get("current_poll_options") or [] if str(item).strip()
             ],
+            offered_options=_offered_options(raw, chapters),
             summary=str(raw.get("summary") or ""),
             chapters=chapters,
             nudged_chapter=_optional_int(raw.get("nudged_chapter")),
@@ -192,6 +195,29 @@ def _optional_str(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _offered_options(raw: dict, chapters: list[ChapterRecord]) -> list[str]:
+    """Keep a list of every poll choice so far.
+
+    Older save files have no offered_options. Recover whatever poll labels
+    were stored on chapters and on the current poll.
+    """
+    if "offered_options" in raw and isinstance(raw.get("offered_options"), list):
+        return [str(item).strip() for item in raw["offered_options"] if str(item).strip()]
+    found: list[str] = []
+
+    def add(text: str) -> None:
+        cleaned = text.strip()
+        if cleaned and cleaned not in found:
+            found.append(cleaned)
+
+    for chapter in chapters:
+        for option in chapter.poll_options:
+            add(option)
+    for option in raw.get("current_poll_options") or []:
+        add(str(option))
+    return found
 
 
 def _status(value: object) -> str:
