@@ -121,7 +121,7 @@ If the authorize URL does not load, the older host still serves the same API. Se
 
 `ADVENTURE_VOTING=replies` keeps the older contest, where people reply and the most-liked reply wins.
 
-The poll id, options, and winning option are stored in `state/story.json`.
+The poll id, options, and winning option are stored in `state/story.json`. Every option already offered is kept in `offered_options`, which older save files rebuild from the poll labels they already stored. Filler such as "Press onward" is never offered again. Each choice is a concrete action, and the summary says "The Queen chose to follow the glitter" instead of repeating the label twice.
 
 ## A set length and a finale
 
